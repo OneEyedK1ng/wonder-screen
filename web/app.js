@@ -98,6 +98,9 @@ function syncSettingsUI(s) {
 
   const ds = s.daily_sync || {};
   if ($("daily-sync-enabled")) $("daily-sync-enabled").checked = ds.enabled !== false;
+
+  const ao = s.aorus || {};
+  if ($("aorus-sensor-feed")) $("aorus-sensor-feed").checked = !!ao.sensor_feed;
 }
 
 async function pollStatus() {
@@ -140,6 +143,18 @@ async function pollStatus() {
     }
 
     syncSettingsUI(st.settings);
+
+    const aoSt = st.aorus || {};
+    if ($("btn-send-5090")) $("btn-send-5090").classList.toggle("hidden", !aoSt.connected);
+    if ($("aorus-status-lbl")) {
+      $("aorus-status-lbl").textContent = aoSt.connected
+        ? `Подключён • FW ${aoSt.fw_version || "?"} • ${aoSt.is_on ? "ВКЛ" : "ВЫКЛ"} (режим ${aoSt.mode ?? "?"})`
+        : aoSt.error || "Не обнаружен (I2C 0x61)";
+    }
+    if ($("btn-aorus-power")) {
+      $("btn-aorus-power").dataset.nextPower = aoSt.is_on ? "0" : "1";
+      $("btn-aorus-power").textContent = aoSt.is_on ? "Выключить 5090" : "Включить 5090";
+    }
 
     const ds = (st.settings && st.settings.daily_sync) || {};
     const syncRunning = !!st.daily_sync_running;
@@ -631,6 +646,75 @@ function wireEvents() {
   $("btn-panel-reconnect").addEventListener("click", () => {
     apiJson("/api/reconnect", { method: "POST" }).then(pollStatus);
   });
+
+  async function pushTo5090(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      showProgress(5, "RTX 5090 LCD", "Подготовка 320×170...");
+      const { job_id } = await apiJson("/api/aorus/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: activeId || "" }),
+      });
+      await trackJob(job_id, "RTX 5090");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  if ($("btn-send-5090")) $("btn-send-5090").addEventListener("click", () => pushTo5090($("btn-send-5090")));
+  if ($("btn-aorus-push")) $("btn-aorus-push").addEventListener("click", () => pushTo5090($("btn-aorus-push")));
+  if ($("btn-aorus-probe")) {
+    $("btn-aorus-probe").addEventListener("click", () => {
+      apiJson("/api/aorus/probe", { method: "POST" }).then(pollStatus);
+    });
+  }
+  if ($("btn-aorus-power")) {
+    $("btn-aorus-power").addEventListener("click", () => {
+      const nextOn = $("btn-aorus-power").dataset.nextPower !== "0";
+      apiJson("/api/aorus/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ power: nextOn }),
+      }).then(pollStatus);
+    });
+  }
+  if ($("btn-aorus-mode-img")) {
+    $("btn-aorus-mode-img").addEventListener("click", () => {
+      apiJson("/api/aorus/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: 3, overlay_mask: 0 }),
+      }).then(pollStatus);
+    });
+  }
+  if ($("btn-aorus-mode-gif")) {
+    $("btn-aorus-mode-gif").addEventListener("click", () => {
+      apiJson("/api/aorus/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: 5, overlay_mask: 0 }),
+      }).then(pollStatus);
+    });
+  }
+  if ($("btn-aorus-mode-stock")) {
+    $("btn-aorus-mode-stock").addEventListener("click", () => {
+      apiJson("/api/aorus/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: 0, overlay_mask: 0xff, sensor_feed: true }),
+      }).then(pollStatus);
+    });
+  }
+  if ($("aorus-sensor-feed")) {
+    $("aorus-sensor-feed").addEventListener("change", () => {
+      const on = $("aorus-sensor-feed").checked;
+      apiJson("/api/aorus/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sensor_feed: on, overlay_mask: on ? 5 : 0 }),
+      }).then(pollStatus);
+    });
+  }
 
   $("btn-open-catalog").addEventListener("click", () => switchView("catalog"));
 

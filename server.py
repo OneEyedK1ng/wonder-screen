@@ -25,6 +25,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 import live_themes
 import wallpaper_fetcher
+from aorus_lcd import AorusLcdPanel
 from media_engine import MediaLibrary
 from sensors import SensorPoller
 from usblcd_bridge import USBLCDNEW_EXE, UsbLcdBridge, pin_process_background
@@ -34,7 +35,7 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "2.9-native"
+APP_VERSION = "3.0-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -75,6 +76,10 @@ DEFAULT_CONFIG = {
         "max_auto_photos": 60,
         "last_summary": "",
     },
+    "aorus": {
+        "sensor_feed": False,
+        "overlay_mask": 0,
+    },
 }
 
 
@@ -102,6 +107,7 @@ class WonderApp:
             self._save_config()
 
         self.lcd = UsbLcdBridge() if USBLCDNEW_EXE.exists() else WonderLCD()
+        self.aorus = AorusLcdPanel()
         self.usb_lock = threading.Lock()
         self.usb_state = "connecting"  # connected | busy | disconnected | error
         self.usb_message = "Поиск экрана 87AD:70DB..."
@@ -420,6 +426,77 @@ class WonderApp:
         self._player_thread = threading.Thread(target=self._playback_loop, name="PlaybackLoop", daemon=True)
         self._player_thread.start()
         threading.Thread(target=self._daily_sync_loop, name="DailySyncLoop", daemon=True).start()
+        threading.Thread(target=self.aorus.probe, name="AorusProbe", daemon=True).start()
+        threading.Thread(target=self._aorus_feed_loop, name="AorusFeed", daemon=True).start()
+
+    def _aorus_feed_loop(self) -> None:
+        while not self._stop.wait(1.0):
+            try:
+                cfg = self.get_cfg()
+                aorus_cfg = cfg.get("aorus") or {}
+                if aorus_cfg.get("sensor_feed") and self.aorus.status.get("connected") and not self.aorus.uploading:
+                    snap = self.sensors.get()
+                    self.aorus.send_sensor_feed(snap.gpu_temp, snap.gpu_load, snap.ram_percent)
+            except Exception:
+                pass
+
+    def push_to_aorus(self, item_id: str) -> str:
+        target_id = item_id or self.get_cfg().get("active_id", "live:aurora")
+        item_meta = self.library.get_item(target_id)
+        label = item_meta.get("name", target_id) if item_meta else target_id
+        job_id = self.library.create_job(f"RTX 5090: {label}", "Подготовка 320×170...")
+
+        def run() -> None:
+            try:
+                if live_themes.is_live(target_id):
+                    self.library.update_job(job_id, percent=8, message="Рендер живой темы 320×170...")
+                    snap = self.sensors.get()
+                    pil_frames = [
+                        live_themes.render_live_image(target_id, 320, 170, i * 0.25, snap)
+                        for i in range(18)
+                    ]
+                    self.aorus.set_display(int((self.get_cfg().get("aorus") or {}).get("overlay_mask", 0)))
+                    self.aorus.upload_gif(
+                        pil_frames,
+                        delay_ms=80,
+                        progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
+                    )
+                else:
+                    raw_frames = self._load_item_frames(target_id)
+                    if not raw_frames:
+                        raise RuntimeError("Обои не найдены")
+                    self.aorus.set_display(int((self.get_cfg().get("aorus") or {}).get("overlay_mask", 0)))
+                    if len(raw_frames) == 1:
+                        with Image.open(io.BytesIO(raw_frames[0])) as im:
+                            self.aorus.upload_image(
+                                im,
+                                save_nvram=True,
+                                progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
+                            )
+                    else:
+                        max_gif_frames = 28
+                        step = max(1, len(raw_frames) // max_gif_frames)
+                        picked = raw_frames[::step][:max_gif_frames]
+                        fps = int((item_meta or {}).get("fps", 20) or 20)
+                        delay_ms = max(45, min(140, int(1000 * step / max(fps, 1))))
+                        pil_frames: list[Image.Image] = []
+                        for rf in picked:
+                            with Image.open(io.BytesIO(rf)) as im:
+                                pil_frames.append(im.convert("RGB"))
+                        self.aorus.upload_gif(
+                            pil_frames,
+                            delay_ms=delay_ms,
+                            progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
+                        )
+
+                self.library.update_job(
+                    job_id, status="done", percent=100, item_id=target_id, message="Отправлено на RTX 5090!"
+                )
+            except Exception as exc:
+                self.library.update_job(job_id, status="error", message=str(exc))
+
+        threading.Thread(target=run, daemon=True).start()
+        return job_id
 
     def _daily_sync_loop(self) -> None:
         if self._stop.wait(15.0):
@@ -861,6 +938,7 @@ def make_handler(app: WonderApp):
                         "daily_sync_running": app._daily_sync_running,
                         "daily_sync_note": app._daily_sync_note,
                         "index_total": len(idx.get("items", [])),
+                        "aorus": app.aorus.status,
                         "sensors": app.sensors.get().to_dict(),
                         "settings": cfg,
                     }
@@ -1041,6 +1119,35 @@ def make_handler(app: WonderApp):
                 if not app._daily_sync_running:
                     threading.Thread(target=app.run_daily_sync, kwargs={"force": force}, daemon=True).start()
                 self._send_json({"ok": True, "running": True})
+                return
+
+            if path == "/api/aorus/probe":
+                self._send_json(app.aorus.probe())
+                return
+
+            if path == "/api/aorus/push":
+                body = self._read_json()
+                item_id = str(body.get("id", "")).strip() or app.get_cfg().get("active_id", "")
+                job_id = app.push_to_aorus(item_id)
+                self._send_json({"job_id": job_id})
+                return
+
+            if path == "/api/aorus/control":
+                body = self._read_json()
+                try:
+                    if "power" in body:
+                        app.aorus.open_lcd(bool(body["power"]))
+                    if "mode" in body:
+                        app.aorus.set_mode(int(body["mode"]))
+                    if "overlay_mask" in body:
+                        mask = int(body["overlay_mask"])
+                        app.aorus.set_display(mask)
+                        app.update_cfg({"aorus": {"overlay_mask": mask}})
+                    if "sensor_feed" in body:
+                        app.update_cfg({"aorus": {"sensor_feed": bool(body["sensor_feed"])}})
+                    self._send_json({"ok": True, "aorus": app.aorus.status})
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
 
             if path == "/api/catalog/install":

@@ -11,10 +11,12 @@ __pycache__/
 # Runtime & user data
 library/
 tmp/
+scratch/
 config.json
 catalog_index.json
 wonderscreen.pid
 *.log
+*.tmp
 
 # OS / editor noise
 .DS_Store
