@@ -101,6 +101,7 @@ function syncSettingsUI(s) {
 
   const ao = s.aorus || {};
   if ($("aorus-sensor-feed")) $("aorus-sensor-feed").checked = !!ao.sensor_feed;
+  if ($("aorus-gif-speed")) $("aorus-gif-speed").value = String(ao.gif_delay_ms || 200);
 }
 
 async function pollStatus() {
@@ -726,6 +727,15 @@ function wireEvents() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sensor_feed: on, overlay_mask: on ? 5 : 0 }),
+      }).then(pollStatus);
+    });
+  }
+  if ($("aorus-gif-speed")) {
+    $("aorus-gif-speed").addEventListener("change", () => {
+      apiJson("/api/aorus/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gif_delay_ms: Number($("aorus-gif-speed").value) }),
       }).then(pollStatus);
     });
   }

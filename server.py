@@ -35,7 +35,7 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.1-native"
+APP_VERSION = "3.2-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -79,6 +79,7 @@ DEFAULT_CONFIG = {
     "aorus": {
         "sensor_feed": False,
         "overlay_mask": 0,
+        "gif_delay_ms": 200,
     },
 }
 
@@ -448,37 +449,46 @@ class WonderApp:
 
         def run() -> None:
             try:
+                ao_cfg = self.get_cfg().get("aorus") or {}
+                pref_delay = max(60, min(255, int(ao_cfg.get("gif_delay_ms", 200))))
+                ov_mask = int(ao_cfg.get("overlay_mask", 0))
                 if live_themes.is_live(target_id):
                     self.library.update_job(job_id, percent=8, message="Рендер живой темы 320×170...")
                     snap = self.sensors.get()
+                    dt = pref_delay / 1000.0
                     pil_frames = [
-                        live_themes.render_live_image(target_id, 320, 170, i * 0.25, snap)
-                        for i in range(18)
+                        live_themes.render_live_image(target_id, 320, 170, i * dt, snap)
+                        for i in range(14)
                     ]
-                    self.aorus.set_display(int((self.get_cfg().get("aorus") or {}).get("overlay_mask", 0)))
+                    self.aorus.set_display(ov_mask)
                     self.aorus.upload_gif(
                         pil_frames,
-                        delay_ms=80,
+                        delay_ms=pref_delay,
                         progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
                     )
                 else:
                     raw_frames = self._load_item_frames(target_id)
                     if not raw_frames:
                         raise RuntimeError("Обои не найдены")
-                    self.aorus.set_display(int((self.get_cfg().get("aorus") or {}).get("overlay_mask", 0)))
+                    self.aorus.set_display(ov_mask)
                     if len(raw_frames) == 1:
                         with Image.open(io.BytesIO(raw_frames[0])) as im:
                             self.aorus.upload_image(
                                 im,
-                                save_nvram=True,
+                                save_nvram=False,
                                 progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
                             )
                     else:
                         max_gif_frames = 16
-                        step = max(1, len(raw_frames) // max_gif_frames)
+                        fps = max(1, int((item_meta or {}).get("fps", 20) or 20))
+                        if len(raw_frames) <= max_gif_frames * 2:
+                            step = max(1, len(raw_frames) // max_gif_frames)
+                            delay_ms = min(255, max(pref_delay, int(1000 * step / fps)))
+                        else:
+                            # Keep exact 1.0x real-time speed by stepping dt = pref_delay across frames
+                            step = max(1, round(fps * pref_delay / 1000.0))
+                            delay_ms = pref_delay
                         picked = raw_frames[::step][:max_gif_frames]
-                        fps = int((item_meta or {}).get("fps", 20) or 20)
-                        delay_ms = max(60, min(160, int(1000 * step / max(fps, 1))))
                         pil_frames: list[Image.Image] = []
                         for rf in picked:
                             with Image.open(io.BytesIO(rf)) as im:
@@ -1162,6 +1172,9 @@ def make_handler(app: WonderApp):
                         app.update_cfg({"aorus": {"overlay_mask": mask}})
                     if "sensor_feed" in body:
                         app.update_cfg({"aorus": {"sensor_feed": bool(body["sensor_feed"])}})
+                    if "gif_delay_ms" in body:
+                        d_ms = max(60, min(255, int(body["gif_delay_ms"])))
+                        app.update_cfg({"aorus": {"gif_delay_ms": d_ms}})
                     self._send_json({"ok": True, "aorus": app.aorus.status})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
