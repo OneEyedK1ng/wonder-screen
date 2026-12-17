@@ -228,6 +228,278 @@ def restore_msi_mystic_elevated() -> bool:
     return _run_elevated_ps(ps)
 
 
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _SP_DEVICE_INTERFACE_DATA(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("InterfaceClassGuid", _GUID),
+        ("Flags", ctypes.c_uint32),
+        ("Reserved", ctypes.c_void_p),
+    ]
+
+
+class _HIDP_CAPS(ctypes.Structure):
+    _fields_ = [
+        ("Usage", ctypes.c_ushort),
+        ("UsagePage", ctypes.c_ushort),
+        ("InputReportByteLength", ctypes.c_ushort),
+        ("OutputReportByteLength", ctypes.c_ushort),
+        ("FeatureReportByteLength", ctypes.c_ushort),
+        ("Reserved", ctypes.c_ushort * 17),
+        ("NumberLinkCollectionNodes", ctypes.c_ushort),
+        ("NumberInputButtonCaps", ctypes.c_ushort),
+        ("NumberInputValueCaps", ctypes.c_ushort),
+        ("NumberInputDataIndices", ctypes.c_ushort),
+        ("NumberOutputButtonCaps", ctypes.c_ushort),
+        ("NumberOutputValueCaps", ctypes.c_ushort),
+        ("NumberOutputDataIndices", ctypes.c_ushort),
+        ("NumberFeatureButtonCaps", ctypes.c_ushort),
+        ("NumberFeatureValueCaps", ctypes.c_ushort),
+        ("NumberFeatureDataIndices", ctypes.c_ushort),
+    ]
+
+
+class _OVERLAPPED(ctypes.Structure):
+    _fields_ = [
+        ("Internal", ctypes.c_void_p),
+        ("InternalHigh", ctypes.c_void_p),
+        ("Offset", ctypes.c_uint32),
+        ("OffsetHigh", ctypes.c_uint32),
+        ("hEvent", ctypes.c_void_p),
+    ]
+
+
+def find_msi761_hid_paths() -> list[str]:
+    """Enumerate HID interface paths matching MSI 761-byte controller (VID_0DB0&PID_0076)."""
+    paths: list[str] = []
+    try:
+        hid = ctypes.WinDLL("hid", use_last_error=True)
+        setupapi = ctypes.WinDLL("setupapi", use_last_error=True)
+
+        hid.HidD_GetHidGuid.argtypes = [ctypes.POINTER(_GUID)]
+        hid.HidD_GetHidGuid.restype = None
+
+        setupapi.SetupDiGetClassDevsW.argtypes = [
+            ctypes.POINTER(_GUID),
+            ctypes.c_wchar_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        setupapi.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+        setupapi.SetupDiEnumDeviceInterfaces.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(_GUID),
+            ctypes.c_uint32,
+            ctypes.POINTER(_SP_DEVICE_INTERFACE_DATA),
+        ]
+        setupapi.SetupDiEnumDeviceInterfaces.restype = ctypes.c_int
+        setupapi.SetupDiGetDeviceInterfaceDetailW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_SP_DEVICE_INTERFACE_DATA),
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_void_p,
+        ]
+        setupapi.SetupDiGetDeviceInterfaceDetailW.restype = ctypes.c_int
+        setupapi.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+        setupapi.SetupDiDestroyDeviceInfoList.restype = ctypes.c_int
+
+        hid_guid = _GUID()
+        hid.HidD_GetHidGuid(ctypes.byref(hid_guid))
+
+        DIGCF_PRESENT = 0x02
+        DIGCF_DEVICEINTERFACE = 0x10
+        hdev = setupapi.SetupDiGetClassDevsW(ctypes.byref(hid_guid), None, None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
+        invalid = ctypes.c_void_p(-1).value
+        if not hdev or hdev == invalid:
+            return paths
+
+        try:
+            idx = 0
+            detail_cb = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+            while True:
+                if_data = _SP_DEVICE_INTERFACE_DATA()
+                if_data.cbSize = ctypes.sizeof(_SP_DEVICE_INTERFACE_DATA)
+                if not setupapi.SetupDiEnumDeviceInterfaces(hdev, None, ctypes.byref(hid_guid), idx, ctypes.byref(if_data)):
+                    break
+                idx += 1
+                req = ctypes.c_uint32(0)
+                setupapi.SetupDiGetDeviceInterfaceDetailW(hdev, ctypes.byref(if_data), None, 0, ctypes.byref(req), None)
+                if req.value <= 4:
+                    continue
+                buf = ctypes.create_string_buffer(req.value)
+                struct.pack_into("<I", buf, 0, detail_cb)
+                if setupapi.SetupDiGetDeviceInterfaceDetailW(
+                    hdev, ctypes.byref(if_data), buf, req.value, ctypes.byref(req), None
+                ):
+                    dev_path = ctypes.wstring_at(ctypes.addressof(buf) + 4)
+                    if "vid_0db0&pid_0076" in dev_path.lower():
+                        paths.append(dev_path)
+        finally:
+            setupapi.SetupDiDestroyDeviceInfoList(hdev)
+    except Exception:
+        pass
+    return paths
+
+
+def _hid_xfer_64(kernel32, handle: int, payload: bytes, timeout_ms: int = 120) -> bytes | None:
+    """Send 64-byte HID output report and read 64-byte input reply with non-blocking timeout."""
+    ERROR_IO_PENDING = 997
+    WAIT_OBJECT_0 = 0
+    pkt = (payload + (b"\x00" * 64))[:64]
+
+    def _do_io(is_write: bool, buf) -> bool:
+        evt = kernel32.CreateEventW(None, True, False, None)
+        if not evt:
+            return False
+        try:
+            ov = _OVERLAPPED()
+            ov.hEvent = evt
+            done = ctypes.c_uint32(0)
+            ctypes.set_last_error(0)
+            if is_write:
+                ok = kernel32.WriteFile(ctypes.c_void_p(handle), buf, 64, ctypes.byref(done), ctypes.byref(ov))
+            else:
+                ok = kernel32.ReadFile(ctypes.c_void_p(handle), buf, 64, ctypes.byref(done), ctypes.byref(ov))
+            if not ok:
+                err = ctypes.get_last_error()
+                if err != ERROR_IO_PENDING:
+                    return False
+                w = kernel32.WaitForSingleObject(evt, timeout_ms)
+                if w != WAIT_OBJECT_0:
+                    kernel32.CancelIo(ctypes.c_void_p(handle))
+                    return False
+                ok2 = kernel32.GetOverlappedResult(ctypes.c_void_p(handle), ctypes.byref(ov), ctypes.byref(done), False)
+                return bool(ok2) and done.value > 0
+            return True
+        finally:
+            kernel32.CloseHandle(evt)
+
+    wbuf = ctypes.create_string_buffer(pkt, 64)
+    if not _do_io(True, wbuf):
+        return None
+    rbuf = ctypes.create_string_buffer(64)
+    if not _do_io(False, rbuf):
+        return None
+    return bytes(rbuf.raw[:64])
+
+
+def msi761_init_gen1() -> dict:
+    """Switch MSI X870E/B850 (0DB0:0076) ARGB ports from Gen2 to Gen1 per OpenRGB commit 8e12f5b6."""
+    paths = find_msi761_hid_paths()
+    result: dict = {"ok": False, "paths": paths, "global_switch": None, "ports_switched": 0, "replies": []}
+    if not paths:
+        return result
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    hid = ctypes.WinDLL("hid", use_last_error=True)
+
+    kernel32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.WriteFile.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_void_p,
+    ]
+    kernel32.WriteFile.restype = ctypes.c_int
+    kernel32.ReadFile.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_void_p,
+    ]
+    kernel32.ReadFile.restype = ctypes.c_int
+    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+    kernel32.CreateEventW.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    kernel32.GetOverlappedResult.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_int,
+    ]
+    kernel32.GetOverlappedResult.restype = ctypes.c_int
+    kernel32.CancelIo.argtypes = [ctypes.c_void_p]
+    kernel32.CancelIo.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    hid.HidD_GetPreparsedData.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    hid.HidD_GetPreparsedData.restype = ctypes.c_int
+    hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
+    hid.HidD_FreePreparsedData.restype = ctypes.c_int
+    hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(_HIDP_CAPS)]
+    hid.HidP_GetCaps.restype = ctypes.c_long
+
+    GENERIC_RW = 0xC0000000
+    FILE_SHARE_RW = 0x03
+    OPEN_EXISTING = 3
+    FILE_FLAG_OVERLAPPED = 0x40000000
+    INVALID = ctypes.c_void_p(-1).value
+
+    for path in paths:
+        h = kernel32.CreateFileW(path, GENERIC_RW, FILE_SHARE_RW, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)
+        if not h or h == INVALID:
+            continue
+        try:
+            pp = ctypes.c_void_p()
+            caps_ok = False
+            if hid.HidD_GetPreparsedData(ctypes.c_void_p(h), ctypes.byref(pp)):
+                try:
+                    caps = _HIDP_CAPS()
+                    if hid.HidP_GetCaps(pp, ctypes.byref(caps)) >= 0:
+                        caps_ok = (caps.InputReportByteLength == 64 and caps.OutputReportByteLength == 64)
+                finally:
+                    hid.HidD_FreePreparsedData(pp)
+            if not caps_ok:
+                continue
+
+            # 1. EnsureGlobalSwitch(): 0x01 0xBA -> if resp[1]==0x5A and resp[6]==0 -> 0x01 0xBB ... 0x01
+            r_ba = _hid_xfer_64(kernel32, h, b"\x01\xba")
+            if r_ba is not None:
+                result["global_switch"] = {"r1": hex(r_ba[1]), "r6": hex(r_ba[6]), "head": r_ba[:10].hex()}
+                if r_ba[1] == 0x5A and r_ba[6] == 0:
+                    r_bb = _hid_xfer_64(kernel32, h, b"\x01\xbb\x00\x00\x00\x00\x01")
+                    if r_bb is not None:
+                        result["global_switch"]["bb_head"] = r_bb[:10].hex()
+
+            # 2. DisableGen2OnPorts(): ports 0..3 -> 0x01 0x84 ... port 0x00
+            switched = 0
+            for port in range(4):
+                r_port = _hid_xfer_64(kernel32, h, bytes([0x01, 0x84, 0, 0, 0, 0, port, 0]))
+                if r_port is not None:
+                    switched += 1
+                    result["replies"].append({"port": port, "head": r_port[:10].hex()})
+            result["ports_switched"] = switched
+            result["ok"] = switched > 0
+            time.sleep(0.025)
+            break
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(h))
+    return result
+
+
 def find_openrgb_exe() -> Path | None:
     candidates = [
         Path(r"C:\Program Files\OpenRGB\OpenRGB.exe"),
@@ -575,11 +847,19 @@ class OpenRgbClient:
                         used_proto = pver
                         break
                 if parsed:
-                    # Auto-size Linear ARGB fan/strip headers (e.g. MSI JAF / JARGB 1-3 -> up to 80 LEDs per port)
+                    # Auto-size ARGB fan/strip headers (e.g. MSI JAF / JARGB 1-3 -> up to 80 LEDs per port)
+                    # On MSI 761 boards, switch JARGB ports out of Gen2 mode so 761-byte Direct frames apply.
                     is_msi = "msi" in (parsed.get("name") or "").lower()
+                    if is_msi:
+                        try:
+                            msi761_init_gen1()
+                        except Exception:
+                            pass
                     resized = False
+                    linear_zones = []
                     for z in parsed.get("zones", []):
                         if z["type"] == 1 and z["max"] >= 12:
+                            linear_zones.append(z)
                             need_resize = (z["count"] == 0) or (is_msi and z["count"] < 64 and z["max"] >= 80)
                             if need_resize:
                                 target_sz = min(80, z["max"])
@@ -588,6 +868,24 @@ class OpenRgbClient:
                                     resized = True
                                 except Exception:
                                     pass
+                        elif z["type"] == 0 and z["count"] == 0 and z["max"] > 0:
+                            try:
+                                self._send(idx, self.PKT_RESIZE_ZONE, struct.pack("<ii", z["idx"], min(30, z["max"])))
+                                resized = True
+                            except Exception:
+                                pass
+                    if is_msi and not resized and linear_zones:
+                        # Force OpenRGB 1.1.0 SendConfiguration() (0x50) right after Gen2->Gen1 switch
+                        z0 = linear_zones[0]
+                        orig_cnt = min(80, int(z0["max"]))
+                        nudge_cnt = max(int(z0["min"]), orig_cnt - 1) if orig_cnt > int(z0["min"]) else orig_cnt + 1
+                        if nudge_cnt != orig_cnt and nudge_cnt <= int(z0["max"]):
+                            try:
+                                self._send(idx, self.PKT_RESIZE_ZONE, struct.pack("<ii", z0["idx"], nudge_cnt))
+                                self._send(idx, self.PKT_RESIZE_ZONE, struct.pack("<ii", z0["idx"], orig_cnt))
+                                resized = True
+                            except Exception:
+                                pass
                     if resized:
                         pl = struct.pack("<I", used_proto) if used_proto > 0 else b""
                         self._send(idx, self.PKT_REQ_DATA, pl)
