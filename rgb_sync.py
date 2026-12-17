@@ -95,18 +95,20 @@ def _normalize_vivid(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
 
 
 def _calibrate_dram_rgb(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
-    """Compensate Kingston Fury DDR5 warm-yellow diode white balance without dimming vivid colors."""
-    mx = max(rgb)
-    mn = min(rgb)
-    s = (mx - mn) / max(1, mx)
-    neutral = max(0.0, 1.0 - s * 1.35)
-    return clamp_rgb(
-        (
-            rgb[0] * (1.0 - 0.28 * neutral),
-            rgb[1] * (1.0 - 0.18 * neutral),
-            float(rgb[2]),
-        )
-    )
+    """Compensate Kingston Fury DDR5 stronger R/G diodes across the full gamut."""
+    orig_mx = max(rgb)
+    if orig_mx <= 0:
+        return (0, 0, 0)
+    r1 = rgb[0] * 0.52
+    g1 = rgb[1] * 0.68
+    b1 = float(rgb[2])
+    new_mx = max(r1, g1, b1)
+    if 0.0 < new_mx < orig_mx:
+        gain = min(orig_mx / new_mx, 1.85)
+        r1 *= gain
+        g1 *= gain
+        b1 *= gain
+    return clamp_rgb((r1, g1, b1))
 
 
 def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
@@ -966,6 +968,7 @@ class OpenRgbClient:
                             }
                         )
 
+            ctrls.sort(key=lambda c: 1 if self._is_dram_ctrl(c) else 0)
             self.controllers = ctrls
             self.connected = True
             return True
@@ -981,9 +984,12 @@ class OpenRgbClient:
     def needs_dram_catchup(self, accent: tuple[int, int, int]) -> bool:
         if not self.connected or not any(self._is_dram_ctrl(c) for c in self.controllers):
             return False
-        if (time.monotonic() - self._last_dram_t) < 0.22:
+        if (time.monotonic() - self._last_dram_t) < 0.75:
             return False
-        return self._last_dram_rgb != _calibrate_dram_rgb(accent)
+        cal = _calibrate_dram_rgb(accent)
+        if self._last_dram_rgb is None:
+            return True
+        return max(abs(cal[i] - self._last_dram_rgb[i]) for i in range(3)) >= 6
 
     def apply_palette(
         self,
@@ -998,19 +1004,26 @@ class OpenRgbClient:
             self.close()
             return False
         now = time.monotonic()
-        dram_min_iv = 0.12 if force_dram else 0.22
+        dram_min_iv = 0.45 if force_dram else 0.75
         dram_due = (now - self._last_dram_t) >= dram_min_iv
         dram_sent = False
         cal_dram_acc = _calibrate_dram_rgb(accent)
         cal_dram_stops = [_calibrate_dram_rgb(st) for st in stops]
+        dram_delta_ok = (
+            self._last_dram_rgb is None
+            or max(abs(cal_dram_acc[i] - self._last_dram_rgb[i]) for i in range(3)) >= 10
+        )
         try:
             for c in self.controllers:
                 n = c["leds"]
                 if n <= 0:
                     continue
                 is_dram = self._is_dram_ctrl(c)
-                if is_dram and not dram_due and self._last_dram_rgb is not None:
-                    continue
+                if is_dram:
+                    if not dram_due and self._last_dram_rgb is not None:
+                        continue
+                    if not force_dram and not gradient and not dram_delta_ok and (now - self._last_dram_t) < 4.0:
+                        continue
                 dev_acc = cal_dram_acc if is_dram else accent
                 dev_stops = cal_dram_stops if is_dram else stops
 
