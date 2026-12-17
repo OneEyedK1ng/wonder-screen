@@ -9,6 +9,8 @@ __pycache__/
 *$py.class
 
 # Runtime & user data
+build/
+dist/
 library/
 tmp/
 scratch/

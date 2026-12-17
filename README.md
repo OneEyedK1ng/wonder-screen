@@ -54,7 +54,17 @@ Panel geometry is auto-detected from the USB handshake (`resolve_panel_profile` 
 
 ---
 
-## Quick Start
+## Download & Install (Windows)
+
+1. Download **`WonderScreen-Setup.exe`** (or **`WonderScreen-Portable.zip`**) from the [Latest Release](https://github.com/OneEyedK1ng/wonder-screen/releases/latest) — **no Python installation required**.
+2. Run `WonderScreen-Setup.exe`, leave **Start WonderScreen with Windows** and **Disable official TRCC autostart** checked if you want WonderScreen to replace TRCC completely, and click **Install**.
+3. For updates or headless/portable runs, you can also unpack `WonderScreen-Portable.zip` anywhere and launch `WonderScreen.exe`.
+
+> **Note:** Keep `C:\Program Files\TRCCCAP` installed so `USBLCDNEW.exe` and `ffmpeg.exe` remain available for the Thermalright bridge and video imports.
+
+---
+
+## Run / Build from Source
 
 ```powershell
 git clone https://github.com/OneEyedK1ng/wonder-screen.git
@@ -67,9 +77,12 @@ pip install -r requirements.txt
 python server.py
 ```
 
-### Silent Desktop Launch
+To build **`WonderScreen.exe`**, **`WonderScreen-Setup.exe`**, and **`WonderScreen-Portable.zip`** locally (requires Inno Setup 6):
 
-Double-click [`Start-WonderScreen.vbs`](Start-WonderScreen.vbs) to start `server.py` silently via `.venv\Scripts\pythonw.exe` without opening a console window.
+```powershell
+pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File build_release.ps1
+```
 
 ### CLI Flags (`server.py`)
 

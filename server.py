@@ -39,11 +39,21 @@ from usblcd_bridge import (
 )
 from winusb_lcd import DeviceBusyError, DeviceNotFoundError, WonderLCD
 
-APP_DIR = Path(__file__).resolve().parent
-WEB_DIR = APP_DIR / "web"
-CONFIG_PATH = APP_DIR / "config.json"
-PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.8-native"
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+EXE_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", EXE_DIR)) if IS_FROZEN else EXE_DIR
+if IS_FROZEN and not (EXE_DIR / "portable.flag").exists():
+    DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WonderScreen"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+else:
+    DATA_DIR = EXE_DIR
+
+APP_DIR = DATA_DIR
+WEB_DIR = RESOURCE_DIR / "web"
+ICON_PATH = RESOURCE_DIR / "icon.ico"
+CONFIG_PATH = DATA_DIR / "config.json"
+PID_PATH = DATA_DIR / "wonderscreen.pid"
+APP_VERSION = "3.9-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -466,7 +476,8 @@ class WonderApp:
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self._RUN_KEY_PATH, 0, winreg.KEY_READ) as k:
                 val, _ = winreg.QueryValueEx(k, self._RUN_VALUE_NAME)
-                ws_enabled = "start-wonderscreen.vbs" in str(val).lower() or "server.py" in str(val).lower()
+                low = str(val).lower()
+                ws_enabled = "wonderscreen.exe" in low or "start-wonderscreen.vbs" in low or "server.py" in low
         except OSError:
             ws_enabled = False
 
@@ -509,7 +520,10 @@ class WonderApp:
         try:
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self._RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as k:
                 if enabled:
-                    cmd = f'wscript.exe "{APP_DIR / "Start-WonderScreen.vbs"}" --minimized'
+                    if IS_FROZEN:
+                        cmd = f'"{Path(sys.executable).resolve()}" --minimized'
+                    else:
+                        cmd = f'wscript.exe "{EXE_DIR / "Start-WonderScreen.vbs"}" --minimized'
                     winreg.SetValueEx(k, self._RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
                 else:
                     try:
@@ -1725,12 +1739,13 @@ def _apply_native_window_chrome(title: str, icon_path: Path) -> None:
 
         pyw = Path(sys.executable).with_name("pythonw.exe")
         exe = pyw if pyw.exists() else Path(sys.executable)
+        relaunch = f'"{Path(sys.executable).resolve()}"' if IS_FROZEN else f'"{exe}" "{EXE_DIR / "server.py"}"'
         _set_window_app_properties(
             hwnd,
             "WonderScreen.App",
             "WonderScreen",
             icon_path,
-            f'"{exe}" "{APP_DIR / "server.py"}"',
+            relaunch,
         )
 
         dark = ctypes.c_int(1)
@@ -1837,7 +1852,7 @@ def _stop_previous_instance(port: int) -> bool:
                 if psutil.pid_exists(old_pid):
                     p = psutil.Process(old_pid)
                     cmd = " ".join(p.cmdline()).lower()
-                    if "server.py" in cmd or "wonder-screen" in cmd:
+                    if "wonderscreen.exe" in cmd or "server.py" in cmd or "wonder-screen" in cmd:
                         p.terminate()
                         p.wait(timeout=3)
             except Exception:
@@ -1933,7 +1948,7 @@ def main() -> None:
                     app._preview_cond.notify_all()
                 threading.Thread(
                     target=_apply_native_window_chrome,
-                    args=("WonderScreen", APP_DIR / "icon.ico"),
+                    args=("WonderScreen", ICON_PATH),
                     daemon=True,
                 ).start()
 
@@ -1943,7 +1958,7 @@ def main() -> None:
             window.events.shown += on_shown
             webview.start(
                 gui="edgechromium",
-                icon=str(APP_DIR / "icon.ico"),
+                icon=str(ICON_PATH),
                 private_mode=False,
                 storage_path=str(webview_cache),
             )
