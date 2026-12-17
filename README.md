@@ -12,16 +12,18 @@ Designed as a clean, low-overhead alternative to bloated vendor utilities with n
   - Direct WinUSB protocol implementation in [`winusb_lcd.py`](winusb_lcd.py) (zero external C/C++ USB dependencies; uses `setupapi`, `kernel32`, and `winusb` via `ctypes`).
   - Automatic shared-memory IPC bridge (`shareMemory_ImageRGB`) to `USBLCDNEW.exe` in [`usblcd_bridge.py`](usblcd_bridge.py) when available, with TRCC conflict detection.
 - **Asymmetric X3D-Aware Scheduling**
-  - `get_non_x3d_cpus()` inspects L3 cache topology via `GetLogicalProcessorInformationEx` and automatically pins WonderScreen and helper processes to non-3D-V-Cache cores at `BELOW_NORMAL` priority, leaving gaming CCD cores untouched.
+  - `get_non_x3d_cpus()` inspects L3 cache topology via `GetLogicalProcessorInformationEx` and automatically pins WonderScreen and helper processes (`USBLCDNEW.exe`, `ffmpeg.exe`) to non-3D-V-Cache CCD cores, keeping worker threads at `BELOW_NORMAL` while the WebView2 UI stays responsive at `NORMAL` priority.
 - **Zero-Subprocess NVML Telemetry**
   - [`sensors.py`](sensors.py) reads GPU temperature and utilization directly in-process via `nvml.dll` (`<1 ms`), intentionally avoiding power-draw and fan-speed NVML queries that can trigger `nvlddmkm.sys` DPC latency stutters on RTX 40/50 + X3D systems.
+- **Gigabyte AORUS RTX 5090 Master LCD Edge View (`320×170`, NVAPI I2C `0x61`)**
+  - Pure-Python NVAPI I2C controller in [`aorus_lcd.py`](aorus_lcd.py) with RGB565 little-endian RLE compression, safe 4 KB sector erase, gamma/vibrance brightness boost, configurable GIF frame pacing, immediate auto-apply on settings change, and panel recovery.
 - **12 Built-In 24 FPS Procedural Live Themes**
   - [`live_themes.py`](live_themes.py) renders smooth 20:9 AMOLED animations in real time, including GPU/CPU-reactive presets (`live:aurora`, `live:matrix`, `live:synthwave`, `live:warp`, `live:plasma`, `live:pulse`, `live:cyberrain`, `live:fire`, `live:ocean`, `live:radar`, `live:equalizer`, `live:nebula`).
 - **Media Library, Hardware HUD & Online Wallpapers**
   - [`media_engine.py`](media_engine.py) imports PNG/JPG/WebP/BMP images and animated GIF/MP4/WebM/MOV/MKV/AVI videos (via `ffmpeg`), composites customizable live hardware HUD overlays (GPU temp/load, CPU, RAM, clock), and manages playback.
-  - [`wallpaper_fetcher.py`](wallpaper_fetcher.py) supports category-based HD wallpaper fetching via the public Wallhaven API, slideshows, and daily sync.
-- **Native Desktop Window, Tray & Local Web UI**
-  - [`server.py`](server.py) serves the Web UI ([`web/`](web/)) on `http://127.0.0.1:8742`, wraps it in a native `pywebview` window, and keeps a system-tray menu (`pystray`) with quick theme switching, slideshow toggle, USB reconnect, and one-click USB reset.
+  - [`wallpaper_fetcher.py`](wallpaper_fetcher.py) supports MoeWalls live video wallpapers, Wallhaven HD photo search, automatic RU/EN query translation, slideshows, infinite-scroll catalog, and daily auto-sync.
+- **Native Desktop Window, 24 FPS Live Preview & Tray**
+  - [`server.py`](server.py) serves the Web UI ([`web/`](web/)) on `http://127.0.0.1:8742` with a live 24 FPS MJPEG preview stream (`/api/preview.mjpg`), wraps it in a native `pywebview` window with persistent `.webview_cache`, and keeps a system-tray menu (`pystray`) with quick theme switching, slideshow toggle, USB reconnect, and one-click USB reset.
 
 ---
 
@@ -45,7 +47,7 @@ Panel geometry is auto-detected from the USB handshake (`resolve_panel_profile` 
 
 - **OS:** Windows 10 / Windows 11 (x64)
 - **Python:** 3.11+
-- **Hardware:** Thermalright Vision USB LCD/AMOLED display (`VID 0x87AD`, `PID 0x70DB`)
+- **Hardware:** Thermalright Vision USB LCD/AMOLED display (`VID 0x87AD`, `PID 0x70DB`); optional Gigabyte AORUS RTX 5090 Master LCD (`0x61`)
 - **Optional:** `ffmpeg` on `PATH` (or `C:\Program Files\TRCCCAP\ffmpeg.exe`) for importing video files (`MP4`, `WebM`, `MOV`, `MKV`, `AVI`, `GIF`, `M4V`)
 
 > **Note:** Close `TRCC.exe` before running WonderScreen so both applications do not compete for the same USB display endpoint.
@@ -55,7 +57,7 @@ Panel geometry is auto-detected from the USB handshake (`resolve_panel_profile` 
 ## Quick Start
 
 ```powershell
-git clone https://github.com/<your-username>/wonder-screen.git
+git clone https://github.com/OneEyedK1ng/wonder-screen.git
 cd wonder-screen
 
 python -m venv .venv
@@ -91,10 +93,11 @@ wonder-screen/
 ├── server.py               # Entrypoint, HTTP API server, pywebview window & system tray
 ├── winusb_lcd.py           # Direct WinUSB driver & panel profile detection (87AD:70DB)
 ├── usblcd_bridge.py        # Shared-memory IPC bridge to USBLCDNEW.exe & X3D core pinning
+├── aorus_lcd.py            # NVAPI I2C controller for AORUS RTX 5090 Master LCD (0x61)
 ├── sensors.py              # In-process nvml.dll GPU + psutil CPU/RAM telemetry poller
 ├── media_engine.py         # Media importer, frame cache & HUD overlay renderer
 ├── live_themes.py          # 12 real-time 24 FPS procedural AMOLED themes
-├── wallpaper_fetcher.py    # Wallhaven HD wallpaper search & daily sync
+├── wallpaper_fetcher.py    # MoeWalls video + Wallhaven HD search, RU/EN & daily sync
 ├── web/                    # Local Web UI (HTML/CSS/JS + icons)
 ├── Start-WonderScreen.vbs  # Silent launcher using .venv pythonw.exe
 ├── Reset-Screen-USB.bat    # Elevated USB device reset & reconnect helper
