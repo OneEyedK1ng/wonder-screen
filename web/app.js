@@ -15,6 +15,13 @@ let catalogPage = 1;
 let catalogLastPage = 1;
 let catalogLoading = false;
 let aorusLocalBusy = false;
+let currentView = "main";
+let previewStreamActive = false;
+let previewRetryTimer = null;
+let lastSlideshowOn = null;
+let lastSlideshowSegVal = null;
+let scrollRafPending = false;
+const BLANK_IMG = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
 function setAorusBusy(busy) {
   const locked = !!(busy || aorusLocalBusy);
@@ -46,20 +53,27 @@ function setSegActive(groupId, val) {
 function updateSlideshowButton(s) {
   const ss = (s && s.slideshow) || {};
   const on = !!ss.enabled;
-  const btn = $("btn-pause");
-  if (btn) {
-    btn.classList.toggle("pinned", !on);
-    btn.title = on
-      ? "Нажми, чтобы закрепить текущие обои и остановить автосмену"
-      : "Автосмена выключена (обои закреплены, живая картинка играет). Нажми, чтобы включить автосмену";
+  if (on !== lastSlideshowOn) {
+    lastSlideshowOn = on;
+    const btn = $("btn-pause");
+    if (btn) {
+      btn.classList.toggle("pinned", !on);
+      btn.title = on
+        ? "Нажми, чтобы закрепить текущие обои и остановить автосмену"
+        : "Автосмена выключена (обои закреплены, живая картинка играет). Нажми, чтобы включить автосмену";
+    }
+    if ($("pause-lbl")) $("pause-lbl").textContent = on ? "Автосмена" : "Закреплено";
+    if ($("icon-pause")) {
+      $("icon-pause").innerHTML = on
+        ? '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'
+        : '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" stroke-width="2"/>';
+    }
   }
-  if ($("pause-lbl")) $("pause-lbl").textContent = on ? "Автосмена" : "Закреплено";
-  if ($("icon-pause")) {
-    $("icon-pause").innerHTML = on
-      ? '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'
-      : '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" stroke-width="2"/>';
+  const segVal = on ? (ss.interval_sec ?? 180) : 0;
+  if (segVal !== lastSlideshowSegVal) {
+    lastSlideshowSegVal = segVal;
+    setSegActive("ss-interval-segs", segVal);
   }
-  setSegActive("ss-interval-segs", on ? (ss.interval_sec ?? 180) : 0);
 }
 
 function syncSettingsUI(s) {
@@ -196,20 +210,39 @@ async function pollStatus() {
   }
 }
 
-function refreshPreview() {
-  if (document.hidden) {
-    setTimeout(refreshPreview, 1000);
-    return;
+function updatePreviewStream() {
+  const img = $("preview-img");
+  if (!img) return;
+  const want = !document.hidden && currentView === "main";
+  if (want === previewStreamActive) return;
+  previewStreamActive = want;
+  if (previewRetryTimer) {
+    clearTimeout(previewRetryTimer);
+    previewRetryTimer = null;
   }
-  const img = new Image();
-  img.onload = () => {
-    $("preview-img").src = img.src;
-    setTimeout(refreshPreview, 500);
-  };
-  img.onerror = () => {
-    setTimeout(refreshPreview, 1000);
-  };
-  img.src = `/api/preview.jpg?t=${Date.now()}`;
+  if (want) {
+    img.src = `/api/preview.mjpg?t=${Date.now()}`;
+  } else {
+    img.src = BLANK_IMG;
+  }
+}
+
+function stopAllCatalogVideos() {
+  document.querySelectorAll("#cat-grid video").forEach((v) => {
+    try {
+      v.pause();
+      v.removeAttribute("src");
+      v.load();
+    } catch {}
+    const wrap = v.parentElement;
+    v.remove();
+    if (wrap) {
+      const img = wrap.querySelector("img");
+      if (img) img.classList.remove("hidden");
+      const btn = wrap.querySelector(".cat-play-btn");
+      if (btn) btn.textContent = "▶";
+    }
+  });
 }
 
 function renderLibrary() {
@@ -230,6 +263,8 @@ function renderLibrary() {
     el.className = "lib-item" + (item.id === activeId ? " active" : "");
 
     const thumb = document.createElement("img");
+    thumb.loading = "lazy";
+    thumb.decoding = "async";
     thumb.src = `/api/thumb/${encodeURIComponent(item.id)}?t=${Math.floor(item.created_at || 0)}`;
     thumb.alt = item.name;
     el.appendChild(thumb);
@@ -411,6 +446,7 @@ function buildLiveCatalogCard(item, installed) {
   img.src = item.thumb;
   img.referrerPolicy = "no-referrer";
   img.loading = "lazy";
+  img.decoding = "async";
   const liveBadge = document.createElement("span");
   liveBadge.className = "cat-live-badge";
   liveBadge.textContent = "VIDEO";
@@ -484,6 +520,7 @@ function buildPhotoCatalogCard(item, installed) {
   img.src = item.thumb;
   img.referrerPolicy = "no-referrer";
   img.loading = "lazy";
+  img.decoding = "async";
   const resBadge = document.createElement("span");
   resBadge.className = "cat-res";
   resBadge.textContent = item.resolution;
@@ -548,6 +585,7 @@ async function loadCatalog(reset = true) {
   const hint = $("cat-loading-hint");
   if (reset) {
     catalogPage = 1;
+    stopAllCatalogVideos();
     $("cat-grid").innerHTML = "";
     $("cat-total").textContent = "Загрузка...";
     if (hint) hint.classList.add("hidden");
@@ -622,12 +660,17 @@ async function loadCatalog(reset = true) {
 }
 
 function switchView(view) {
+  currentView = view;
   ["main", "catalog", "settings"].forEach((v) => {
     $(`view-${v}`).classList.toggle("hidden", v !== view);
   });
   document.querySelectorAll("#main-nav .rail-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view);
   });
+  if (view !== "catalog") {
+    stopAllCatalogVideos();
+  }
+  updatePreviewStream();
   if (view === "catalog" && !catalogLoadedOnce) {
     catalogLoadedOnce = true;
     loadCatalog(true);
@@ -647,6 +690,17 @@ function triggerUsbReset(btn) {
 }
 
 function wireEvents() {
+  const prevImg = $("preview-img");
+  if (prevImg) {
+    prevImg.addEventListener("error", () => {
+      if (previewStreamActive && !document.hidden && currentView === "main") {
+        previewStreamActive = false;
+        previewRetryTimer = setTimeout(updatePreviewStream, 1500);
+      }
+    });
+  }
+  document.addEventListener("visibilitychange", updatePreviewStream);
+
   $("main-nav").addEventListener("click", (e) => {
     const btn = e.target.closest(".rail-btn");
     if (btn) switchView(btn.dataset.view);
@@ -926,7 +980,14 @@ function wireEvents() {
     );
     obs.observe($("cat-sentinel"));
   }
-  window.addEventListener("scroll", maybeLoadMoreCatalog, { passive: true });
+  window.addEventListener("scroll", () => {
+    if (currentView !== "catalog" || scrollRafPending) return;
+    scrollRafPending = true;
+    requestAnimationFrame(() => {
+      scrollRafPending = false;
+      maybeLoadMoreCatalog();
+    });
+  }, { passive: true });
 
   // Settings — HUD style cards
   $("ov-style-cards").addEventListener("click", (e) => {
@@ -1020,4 +1081,4 @@ function wireEvents() {
 wireEvents();
 pollStatus().then(loadLibrary);
 setInterval(pollStatus, 1000);
-refreshPreview();
+updatePreviewStream();

@@ -52,17 +52,27 @@ def get_non_x3d_cpus() -> list[int]:
     return []
 
 
-def pin_process_background(pid: int | None = None) -> list[int]:
-    """Pin process to BELOW_NORMAL priority and off gaming X3D CCD0 cores."""
+def pin_process_background(pid: int | None = None, below_normal: bool = True) -> list[int]:
+    """Pin process off gaming X3D CCD0 cores and optionally set BELOW_NORMAL priority."""
     try:
         proc = psutil.Process(pid)
-        proc.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        if below_normal:
+            proc.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
         cpus = get_non_x3d_cpus()
         if cpus:
             proc.cpu_affinity(cpus)
         return cpus
     except Exception:
         return []
+
+
+def set_current_thread_below_normal() -> None:
+    """Lower only the calling background thread priority (keeps UI threads responsive)."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), -1)  # THREAD_PRIORITY_BELOW_NORMAL
+    except Exception:
+        pass
 
 USBLCDNEW_EXE = Path(r"C:\Program Files\TRCCCAP\USBLCDNEW.exe")
 SHM_NAME = "shareMemory_ImageRGB"

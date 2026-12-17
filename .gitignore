@@ -15,6 +15,7 @@ scratch/
 config.json
 catalog_index.json
 wonderscreen.pid
+.webview_cache/
 *.log
 *.tmp
 

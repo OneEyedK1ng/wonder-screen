@@ -28,14 +28,19 @@ import wallpaper_fetcher
 from aorus_lcd import AorusLcdPanel
 from media_engine import MediaLibrary
 from sensors import SensorPoller
-from usblcd_bridge import USBLCDNEW_EXE, UsbLcdBridge, pin_process_background
+from usblcd_bridge import (
+    USBLCDNEW_EXE,
+    UsbLcdBridge,
+    pin_process_background,
+    set_current_thread_below_normal,
+)
 from winusb_lcd import DeviceBusyError, DeviceNotFoundError, WonderLCD
 
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.4-native"
+APP_VERSION = "3.5-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -126,7 +131,9 @@ class WonderApp:
         self._frame_idx = 0
         self._static_pil_cache: tuple[str, int, int, Image.Image] | None = None
 
-        self._preview_lock = threading.Lock()
+        self._preview_cond = threading.Condition()
+        self._preview_seq = 0
+        self._preview_clients = 0
         self._latest_preview: bytes | None = None
         self._last_preview_req = 0.0
 
@@ -558,6 +565,7 @@ class WonderApp:
         return job_id
 
     def _daily_sync_loop(self) -> None:
+        set_current_thread_below_normal()
         if self._stop.wait(15.0):
             return
         while not self._stop.is_set():
@@ -689,7 +697,7 @@ class WonderApp:
 
     def get_preview_jpeg(self) -> bytes:
         self._last_preview_req = time.monotonic()
-        with self._preview_lock:
+        with self._preview_cond:
             if self._latest_preview:
                 return self._latest_preview
         cfg = self.get_cfg()
@@ -802,9 +810,11 @@ class WonderApp:
             self.next_item(persist=False)
 
     def _playback_loop(self) -> None:
+        set_current_thread_below_normal()
         fps_window_start = time.perf_counter()
         fps_frames = 0
         last_wall = time.time()
+        next_frame_t = time.perf_counter()
         static_cache: tuple[str, tuple, bytes, bytes] | None = None
 
         while not self._stop.is_set():
@@ -839,7 +849,7 @@ class WonderApp:
 
             t0 = time.perf_counter()
             usb_bytes: bytes | None = None
-            need_prev = (time.monotonic() - self._last_preview_req) < 3.0
+            need_prev = (self._preview_clients > 0) or ((time.monotonic() - self._last_preview_req) < 3.0)
 
             if True:
                 snap = self.sensors.get()
@@ -892,8 +902,11 @@ class WonderApp:
                             need_preview=need_prev,
                         )
                     if prev_bytes:
-                        with self._preview_lock:
-                            self._latest_preview = prev_bytes
+                        with self._preview_cond:
+                            if prev_bytes is not self._latest_preview:
+                                self._latest_preview = prev_bytes
+                                self._preview_seq += 1
+                                self._preview_cond.notify_all()
                 except Exception:
                     usb_bytes = None
 
@@ -931,10 +944,15 @@ class WonderApp:
                 fps_window_start = now
                 fps_frames = 0
 
-            elapsed = time.perf_counter() - t0
-            sleep_for = frame_period - elapsed
-            if sleep_for > 0:
-                self._stop.wait(sleep_for)
+            next_frame_t += frame_period
+            now_t = time.perf_counter()
+            if next_frame_t < now_t - frame_period * 2:
+                next_frame_t = now_t
+            sleep_for = next_frame_t - now_t
+            if sleep_for > 0.002:
+                wait_s = max(0.0, sleep_for - 0.007) if target_fps >= 10 else sleep_for
+                if wait_s > 0:
+                    self._stop.wait(wait_s)
 
 
 def _apply_live_motion(base: Image.Image, t: float) -> Image.Image:
@@ -952,6 +970,7 @@ def _apply_live_motion(base: Image.Image, t: float) -> Image.Image:
 def make_handler(app: WonderApp):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def log_message(self, format: str, *args) -> None:
             return
@@ -1066,6 +1085,51 @@ def make_handler(app: WonderApp):
 
             if path == "/api/preview.jpg":
                 self._send_bytes(app.get_preview_jpeg(), "image/jpeg")
+                return
+
+            if path == "/api/preview.mjpg":
+                boundary = b"frame"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+                def _write_mjpg_frame(jpg: bytes) -> None:
+                    hdr = (
+                        b"--" + boundary + b"\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                    )
+                    self.wfile.write(hdr)
+                    self.wfile.write(jpg)
+                    self.wfile.write(b"\r\n")
+                    self.wfile.flush()
+
+                with app._preview_cond:
+                    app._preview_clients += 1
+                    last_seq = app._preview_seq
+                    init_jpg = app._latest_preview
+                try:
+                    if not init_jpg:
+                        init_jpg = app.get_preview_jpeg()
+                    if init_jpg:
+                        _write_mjpg_frame(init_jpg)
+                    while not app._stop.is_set():
+                        with app._preview_cond:
+                            if app._preview_seq == last_seq:
+                                app._preview_cond.wait(timeout=1.5)
+                            if app._preview_seq == last_seq or not app._latest_preview:
+                                continue
+                            jpg = app._latest_preview
+                            last_seq = app._preview_seq
+                        _write_mjpg_frame(jpg)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    pass
+                finally:
+                    with app._preview_cond:
+                        app._preview_clients = max(0, app._preview_clients - 1)
                 return
 
             if path.startswith("/api/thumb/"):
@@ -1618,7 +1682,7 @@ def main() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("WonderScreen.App")
     except Exception:
         pass
-    pin_process_background()
+    pin_process_background(below_normal=False)
 
     if _stop_previous_instance(args.port):
         return
@@ -1669,9 +1733,16 @@ def main() -> None:
                     daemon=True,
                 ).start()
 
+            webview_cache = APP_DIR / ".webview_cache"
+            webview_cache.mkdir(parents=True, exist_ok=True)
             window.events.closing += on_closing
             window.events.shown += on_shown
-            webview.start(gui="edgechromium", icon=str(APP_DIR / "icon.ico"))
+            webview.start(
+                gui="edgechromium",
+                icon=str(APP_DIR / "icon.ico"),
+                private_mode=False,
+                storage_path=str(webview_cache),
+            )
     finally:
         app._quitting = True
         app.stop()
