@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WonderScreen</title>
+  <link rel="icon" type="image/png" sizes="256x256" href="/favicon.png?v=2" />
+  <link rel="shortcut icon" href="/favicon.ico?v=2" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- LEFT ICON RAIL -->
+    <aside class="rail">
+      <div class="rail-logo" title="WonderScreen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="2" y="5" width="20" height="14" rx="4"/>
+          <circle cx="8.5" cy="12" r="2.5"/>
+          <path d="M14 10h4M14 14h3"/>
+        </svg>
+      </div>
+
+      <nav class="rail-nav" id="main-nav">
+        <button class="rail-btn active" data-view="main" title="Экран">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="4" width="18" height="12" rx="2.5"/>
+            <path d="M8 20h8M12 16v4"/>
+          </svg>
+          <span>Экран</span>
+        </button>
+
+        <button class="rail-btn" data-view="catalog" title="Каталог обоев">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/>
+            <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/>
+            <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/>
+            <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>
+          </svg>
+          <span>Каталог</span>
+        </button>
+
+        <button class="rail-btn" data-view="settings" title="Настройки">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4 7h10M18 7h2M4 17h4M12 17h8"/>
+            <circle cx="16" cy="7" r="2"/>
+            <circle cx="10" cy="17" r="2"/>
+          </svg>
+          <span>Настройки</span>
+        </button>
+      </nav>
+    </aside>
+
+    <!-- MAIN AREA -->
+    <div class="workspace">
+      <!-- TOP TELEMETRY STRIP -->
+      <header class="topbar">
+        <div class="usb-group">
+          <div class="usb-pill" id="usb-pill" title="Статус USB-подключения">
+            <span class="usb-dot" id="usb-dot"></span>
+            <span id="usb-text">Поиск панели...</span>
+            <button id="btn-reconnect" class="icon-btn" title="Переподключить экран">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                <path d="M21 3v6h-6"/>
+              </svg>
+            </button>
+          </div>
+          <button id="btn-usb-reset" class="tool-btn reset-btn" title="Жёсткий сброс USB-контроллера экрана (если уснул или потемнел)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2v8"/>
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+            </svg>
+            <span>Перезагрузить</span>
+          </button>
+        </div>
+
+        <div class="rings">
+          <div class="ring-card">
+            <svg class="ring-svg" viewBox="0 0 36 36">
+              <circle class="ring-bg" cx="18" cy="18" r="14"/>
+              <circle class="ring-fg ring-gpu" id="ring-gpu" cx="18" cy="18" r="14" stroke-dasharray="88" stroke-dashoffset="60"/>
+            </svg>
+            <div>
+              <div class="ring-val" id="s-gpu">--°C</div>
+              <div class="ring-lbl">GPU</div>
+            </div>
+          </div>
+
+          <div class="ring-card">
+            <svg class="ring-svg" viewBox="0 0 36 36">
+              <circle class="ring-bg" cx="18" cy="18" r="14"/>
+              <circle class="ring-fg ring-cpu" id="ring-cpu" cx="18" cy="18" r="14" stroke-dasharray="88" stroke-dashoffset="75"/>
+            </svg>
+            <div>
+              <div class="ring-val" id="s-cpu">--%</div>
+              <div class="ring-lbl">CPU</div>
+            </div>
+          </div>
+
+          <div class="ring-card">
+            <svg class="ring-svg" viewBox="0 0 36 36">
+              <circle class="ring-bg" cx="18" cy="18" r="14"/>
+              <circle class="ring-fg ring-ram" id="ring-ram" cx="18" cy="18" r="14" stroke-dasharray="88" stroke-dashoffset="65"/>
+            </svg>
+            <div>
+              <div class="ring-val" id="s-ram">--</div>
+              <div class="ring-lbl">RAM</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <button id="btn-pause" class="tool-btn" title="Остановить / включить автосмену обоев (живая картинка не останавливается)">
+            <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+            <span id="pause-lbl">Автосмена</span>
+          </button>
+          <button id="btn-next" class="tool-btn" title="Следующие обои">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 5l9 7-9 7V5zm11 0h3v14h-3V5z"/></svg>
+            <span>Дальше</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="busy-banner" class="banner hidden">
+        Экран занят официальным TRCC — закрой TRCC в трее (ПКМ → Exit), WonderScreen подхватит сам.
+      </div>
+
+      <!-- VIEW 1: SCREEN STUDIO -->
+      <main id="view-main" class="view">
+        <section class="stage">
+          <div class="device-frame" id="drop-zone">
+            <input id="file-input" type="file" accept=".mp4,.webm,.mov,.mkv,.avi,.gif,.png,.jpg,.jpeg,.webp,.bmp" hidden />
+            <div class="device-bezel">
+              <img id="preview-img" src="/api/preview.jpg" alt="Превью экрана" />
+              <div class="device-badge" id="meta-res">1600×720 • 0 FPS</div>
+              <div class="drop-overlay">Отпусти файл чтобы поставить на экран</div>
+            </div>
+          </div>
+
+          <div class="quick-bar">
+            <button id="btn-pick-file" class="tool-btn primary">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4m0 0l-4 4m4-4l4 4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              <span>Файл (MP4 / GIF / Фото)</span>
+            </button>
+
+            <div class="url-box">
+              <input id="url-input" type="url" placeholder="Ссылка на GIF / MP4 / картинку..." />
+              <button id="btn-url-install" class="tool-btn" title="Поставить по ссылке">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14m-6-6l6 6-6 6"/></svg>
+              </button>
+            </div>
+
+            <div class="mini-segs">
+              <select id="up-fps" title="FPS видео">
+                <option value="15">15 fps</option>
+                <option value="24" selected>24 fps</option>
+                <option value="30">30 fps</option>
+              </select>
+              <select id="up-fit" title="Кадрирование">
+                <option value="cover" selected>Cover</option>
+                <option value="contain">Поля</option>
+                <option value="stretch">Растянуть</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="lib-section">
+          <div class="section-head">
+            <div class="seg-group" id="lib-tabs">
+              <button class="seg active" data-filter="all">Все</button>
+              <button class="seg" data-filter="live">Живые и видео</button>
+              <button class="seg" data-filter="media">Фото</button>
+            </div>
+            <div class="lib-tools">
+              <label class="check-pill" title="Плавное движение и зум для всех статичных фото">
+                <input id="live-motion-toggle" type="checkbox" checked />
+                Оживить фото
+              </label>
+              <button id="btn-open-catalog" class="tool-btn primary">Скачать ещё • Каталог</button>
+              <span id="lib-count" class="muted">0</span>
+            </div>
+          </div>
+          <div id="lib-grid" class="lib-grid"></div>
+        </section>
+      </main>
+
+      <!-- VIEW 2: ONLINE CATALOG -->
+      <section id="view-catalog" class="view hidden">
+        <div class="cat-toolbar">
+          <div class="cat-source-row">
+            <div class="seg-group" id="cat-source-tabs">
+              <button class="seg active" data-source="live">Живые видео (10k+)</button>
+              <button class="seg" data-source="daily">База новинок (авто)</button>
+              <button class="seg" data-source="photo">HD Фото (500k+)</button>
+            </div>
+            <div class="cat-sync-box">
+              <span id="cat-total" class="muted"></span>
+              <button id="btn-daily-sync" class="tool-btn" title="Собрать свежие обои со всех категорий прямо сейчас">Обновить базу</button>
+            </div>
+          </div>
+
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="cat-q" type="text" placeholder="Поиск на русском или англ. (киберпанк, самурай, порше, аниме, космос, дождь, волк)..." />
+            <button id="btn-cat-search" class="tool-btn primary">Найти</button>
+          </div>
+
+          <div class="cat-controls">
+            <div class="chips-row" id="cat-live-presets">
+              <button class="chip-btn active" data-cat="latest">Новые</button>
+              <button class="chip-btn" data-cat="ultrawide">21:9 Широкие</button>
+              <button class="chip-btn" data-cat="4k">4K UHD</button>
+              <button class="chip-btn" data-cat="anime">Аниме</button>
+              <button class="chip-btn" data-cat="games">Игры</button>
+              <button class="chip-btn" data-q="cyberpunk">Киберпанк</button>
+              <button class="chip-btn" data-cat="sci-fi">Sci-Fi</button>
+              <button class="chip-btn" data-cat="vehicle">Тачки</button>
+              <button class="chip-btn" data-cat="abstract">Абстракция</button>
+              <button class="chip-btn" data-cat="fantasy">Фэнтези</button>
+              <button class="chip-btn" data-cat="landscape">Пейзажи</button>
+              <button class="chip-btn" data-cat="pixel-art">Пиксель-арт</button>
+              <button class="chip-btn" data-cat="movies">Кино</button>
+              <button class="chip-btn" data-cat="animal">Животные</button>
+              <button class="chip-btn" data-q="neon dark">Неон / Дарк</button>
+              <button class="chip-btn" data-q="samurai">Самураи</button>
+              <button class="chip-btn" data-q="rain">Дождь</button>
+            </div>
+
+            <div class="seg-group hidden" id="cat-daily-filters">
+              <button class="seg active" data-kind="all">Все новинки</button>
+              <button class="seg" data-kind="video">Только видео</button>
+              <button class="seg" data-kind="photo">Только фото</button>
+            </div>
+
+            <div class="chips-row hidden" id="cat-presets">
+              <button class="chip-btn active" data-q="">Топ</button>
+              <button class="chip-btn" data-q="cyberpunk neon">Киберпанк</button>
+              <button class="chip-btn" data-q="space nebula dark">Космос</button>
+              <button class="chip-btn" data-q="anime night scenery">Аниме</button>
+              <button class="chip-btn" data-q="supercar night">Тачки</button>
+              <button class="chip-btn" data-q="dark mountains">Природа</button>
+              <button class="chip-btn" data-q="amoled dark">AMOLED</button>
+              <button class="chip-btn" data-q="gaming">Игры</button>
+            </div>
+
+            <div class="cat-filters hidden" id="cat-wallhaven-filters">
+              <select id="cat-sort">
+                <option value="toplist" selected>Топ года</option>
+                <option value="favorites">Избранное</option>
+                <option value="views">Просмотры</option>
+                <option value="date_added">Свежие</option>
+                <option value="random">Случайные</option>
+              </select>
+              <select id="cat-type">
+                <option value="gen_anime" selected>Все подходящие</option>
+                <option value="general">Общие</option>
+                <option value="anime">Аниме</option>
+              </select>
+              <label class="check-pill"><input id="cat-wide" type="checkbox" checked /> 21:9 / 16:9</label>
+            </div>
+          </div>
+        </div>
+
+        <div id="cat-grid" class="catalog-grid"></div>
+        <div id="cat-sentinel" class="cat-more-wrap">
+          <span id="cat-loading-hint" class="muted hidden">Загружаю ещё...</span>
+        </div>
+      </section>
+
+      <!-- VIEW 3: SETTINGS -->
+      <section id="view-settings" class="view hidden">
+        <div class="settings-grid">
+          <!-- HUD DESIGNER -->
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Виджеты на экране</h3>
+              <label class="switch"><input id="ov-enabled" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+
+            <div class="style-cards" id="ov-style-cards">
+              <button class="style-card" data-style="gauges">
+                <svg viewBox="0 0 80 36">
+                  <rect x="4" y="4" width="72" height="28" rx="7" fill="#18181b" stroke="#3f3f46"/>
+                  <circle cx="20" cy="18" r="7" fill="none" stroke="#22d3ee" stroke-width="2.5" stroke-dasharray="32 12"/>
+                  <circle cx="40" cy="18" r="7" fill="none" stroke="#10b981" stroke-width="2.5" stroke-dasharray="28 16"/>
+                  <rect x="54" y="14" width="14" height="8" rx="2" fill="#e4e4e7"/>
+                </svg>
+                <span>Кольца</span>
+              </button>
+              <button class="style-card" data-style="pill">
+                <svg viewBox="0 0 80 36">
+                  <rect x="6" y="8" width="68" height="20" rx="10" fill="#18181b" stroke="#3f3f46"/>
+                  <rect x="14" y="15" width="12" height="6" rx="2" fill="#22d3ee"/>
+                  <rect x="33" y="15" width="12" height="6" rx="2" fill="#10b981"/>
+                  <rect x="52" y="15" width="14" height="6" rx="2" fill="#e4e4e7"/>
+                </svg>
+                <span>Плашка</span>
+              </button>
+              <button class="style-card" data-style="hero">
+                <svg viewBox="0 0 80 36">
+                  <rect x="4" y="4" width="72" height="28" rx="6" fill="#18181b" stroke="#3f3f46"/>
+                  <rect x="10" y="11" width="18" height="14" rx="2" fill="#22d3ee"/>
+                  <rect x="32" y="11" width="16" height="14" rx="2" fill="#a78bfa"/>
+                  <rect x="52" y="11" width="18" height="14" rx="2" fill="#fafafa"/>
+                </svg>
+                <span>Крупно</span>
+              </button>
+              <button class="style-card" data-style="minimal">
+                <svg viewBox="0 0 80 36">
+                  <rect x="10" y="11" width="60" height="14" rx="5" fill="#18181b" stroke="#3f3f46"/>
+                  <rect x="16" y="16" width="48" height="4" rx="2" fill="#a1a1aa"/>
+                </svg>
+                <span>Компакт</span>
+              </button>
+            </div>
+
+            <div class="sub-label">Позиция на экране</div>
+            <div class="pos-map" id="ov-pos-map">
+              <button class="pos-dot pos-tl" data-pos="top-left" title="Сверху слева"></button>
+              <button class="pos-dot pos-tr" data-pos="top-right" title="Сверху справа"></button>
+              <button class="pos-dot pos-bl" data-pos="bottom-left" title="Снизу слева"></button>
+              <button class="pos-dot pos-bc" data-pos="bottom-center" title="Снизу по центру"></button>
+              <button class="pos-dot pos-br" data-pos="bottom-right" title="Снизу справа"></button>
+              <span class="pos-screen-lbl">20 : 9</span>
+            </div>
+
+            <div class="toggle-pills">
+              <label class="check-pill"><input id="ov-gpu" type="checkbox" checked /> GPU</label>
+              <label class="check-pill"><input id="ov-cpu" type="checkbox" checked /> CPU</label>
+              <label class="check-pill"><input id="ov-ram" type="checkbox" checked /> RAM</label>
+              <label class="check-pill"><input id="ov-clock" type="checkbox" checked /> Часы</label>
+            </div>
+          </div>
+
+          <!-- SLIDESHOW -->
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Автосмена</h3>
+            </div>
+
+            <div class="sub-label">Интервал смены обоев</div>
+            <div class="seg-group full" id="ss-interval-segs">
+              <button class="seg" data-val="0">Выкл</button>
+              <button class="seg" data-val="30">30с</button>
+              <button class="seg" data-val="60">1м</button>
+              <button class="seg" data-val="180">3м</button>
+              <button class="seg" data-val="600">10м</button>
+              <button class="seg" data-val="1800">30м</button>
+            </div>
+
+            <div class="row-2">
+              <div>
+                <div class="sub-label">Откуда брать</div>
+                <div class="seg-group full" id="ss-mode-segs">
+                  <button class="seg" data-val="library">Библиотека</button>
+                  <button class="seg" data-val="online">Из сети</button>
+                </div>
+              </div>
+              <div>
+                <div class="sub-label">Тема для сети</div>
+                <div class="inline-fetch">
+                  <select id="ss-cat">
+                    <option value="cyberpunk">Киберпанк</option>
+                    <option value="space">Космос</option>
+                    <option value="anime">Аниме</option>
+                    <option value="nature">Природа</option>
+                    <option value="abstract">Абстракция</option>
+                    <option value="cars">Тачки</option>
+                  </select>
+                  <button id="btn-fetch" class="tool-btn">+4</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-label">Ежедневное пополнение базы</div>
+            <div class="daily-sync-row">
+              <label class="check-pill" title="Раз в день обновлять каталог и добавлять по +2 видео и +2 фото">
+                <input id="daily-sync-enabled" type="checkbox" checked />
+                Автообновление раз в день
+              </label>
+              <button id="btn-settings-sync" class="tool-btn">Обновить сейчас</button>
+            </div>
+            <div id="daily-sync-info" class="muted"></div>
+          </div>
+
+          <!-- PANEL -->
+          <div class="panel panel-wide">
+            <div class="panel-head">
+              <h3>Панель</h3>
+              <span id="panel-id" class="muted"></span>
+            </div>
+
+            <div class="sub-label">Разрешение панели</div>
+            <div class="seg-group full" id="set-res-segs">
+              <button class="seg" data-val="1600x720">1600×720</button>
+              <button class="seg" data-val="720x1600">720×1600</button>
+              <button class="seg" data-val="2400x1080">2400×1080</button>
+              <button class="seg" data-val="1920x462">1920×462</button>
+              <button class="seg" data-val="480x480">480×480</button>
+            </div>
+
+            <div class="row-2">
+              <div>
+                <div class="sub-label">Поворот USB</div>
+                <div class="seg-group full" id="set-rot-segs">
+                  <button class="seg" data-val="0">0°</button>
+                  <button class="seg" data-val="90">90°</button>
+                  <button class="seg" data-val="180">180°</button>
+                  <button class="seg" data-val="270">270°</button>
+                </div>
+              </div>
+              <div>
+                <div class="sub-label">Частота кадров</div>
+                <div class="seg-group full" id="set-fps-segs">
+                  <button class="seg" data-val="15">15</button>
+                  <button class="seg" data-val="24">24</button>
+                  <button class="seg" data-val="30">30</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-label">Управление экраном</div>
+            <div class="panel-actions">
+              <button id="btn-panel-reconnect" class="tool-btn">Переподключить</button>
+              <button id="btn-panel-reset" class="tool-btn reset-btn">Перезагрузить экран (USB-сброс)</button>
+              <label class="check-pill">
+                <input id="set-live-motion" type="checkbox" checked />
+                Живое движение на фото
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- FLOATING PROGRESS TOAST -->
+  <div id="progress-wrap" class="progress-toast hidden">
+    <div class="progress-top">
+      <span id="progress-label">Загрузка...</span>
+      <span id="progress-pct">0%</span>
+    </div>
+    <div class="progress-track">
+      <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+    </div>
+    <div id="progress-sub" class="progress-sub"></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

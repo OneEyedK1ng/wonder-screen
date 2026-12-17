@@ -1,0 +1,867 @@
+const $ = (id) => document.getElementById(id);
+
+let currentSettings = null;
+let settingsSynced = false;
+let activeId = null;
+let allLibraryItems = [];
+let libFilter = "all";
+
+let catalogLoadedOnce = false;
+let catalogSource = "live";
+let liveCategory = "latest";
+let dailyKind = "all";
+let wasDailySyncRunning = false;
+let catalogPage = 1;
+let catalogLastPage = 1;
+let catalogLoading = false;
+
+const RING_CIRC = 88; // 2 * pi * 14
+
+async function apiJson(url, opts = {}) {
+  const res = await fetch(url, opts);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function setRing(el, ratio) {
+  const clamped = Math.max(0.03, Math.min(1, ratio));
+  el.style.strokeDashoffset = String(RING_CIRC * (1 - clamped));
+}
+
+function setSegActive(groupId, val) {
+  const grp = $(groupId);
+  if (!grp) return;
+  grp.querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b.dataset.val === String(val)));
+}
+
+function updateSlideshowButton(s) {
+  const ss = (s && s.slideshow) || {};
+  const on = !!ss.enabled;
+  const btn = $("btn-pause");
+  if (btn) {
+    btn.classList.toggle("pinned", !on);
+    btn.title = on
+      ? "Нажми, чтобы закрепить текущие обои и остановить автосмену"
+      : "Автосмена выключена (обои закреплены, живая картинка играет). Нажми, чтобы включить автосмену";
+  }
+  if ($("pause-lbl")) $("pause-lbl").textContent = on ? "Автосмена" : "Закреплено";
+  if ($("icon-pause")) {
+    $("icon-pause").innerHTML = on
+      ? '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'
+      : '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" stroke-width="2"/>';
+  }
+  setSegActive("ss-interval-segs", on ? (ss.interval_sec ?? 180) : 0);
+}
+
+function syncSettingsUI(s) {
+  currentSettings = s;
+  const prevActive = activeId;
+  activeId = s.active_id;
+
+  updateSlideshowButton(s);
+
+  const liveMotionOn = s.live_motion !== false;
+  if ($("live-motion-toggle")) $("live-motion-toggle").checked = liveMotionOn;
+  if ($("set-live-motion")) $("set-live-motion").checked = liveMotionOn;
+
+  if (prevActive !== activeId && allLibraryItems.length) {
+    renderLibrary();
+  }
+
+  if (settingsSynced) return;
+  settingsSynced = true;
+
+  $("ov-enabled").checked = !!s.overlay.enabled;
+  $("ov-gpu").checked = !!s.overlay.show_gpu;
+  $("ov-cpu").checked = !!s.overlay.show_cpu;
+  $("ov-ram").checked = !!s.overlay.show_ram;
+  $("ov-clock").checked = !!s.overlay.show_clock;
+
+  const style = s.overlay.style || "gauges";
+  document.querySelectorAll("#ov-style-cards .style-card").forEach((c) => {
+    c.classList.toggle("active", c.dataset.style === style);
+  });
+
+  const pos = s.overlay.position || "bottom-center";
+  document.querySelectorAll("#ov-pos-map .pos-dot").forEach((d) => {
+    d.classList.toggle("active", d.dataset.pos === pos);
+  });
+
+  const ss = s.slideshow || {};
+  setSegActive("ss-interval-segs", ss.enabled ? ss.interval_sec ?? 180 : 0);
+  setSegActive("ss-mode-segs", ss.mode || "library");
+  $("ss-cat").value = ss.category || "cyberpunk";
+
+  setSegActive("set-res-segs", `${s.width}x${s.height}`);
+  setSegActive("set-rot-segs", s.rotation ?? 0);
+  setSegActive("set-fps-segs", s.fps ?? 24);
+
+  const ds = s.daily_sync || {};
+  if ($("daily-sync-enabled")) $("daily-sync-enabled").checked = ds.enabled !== false;
+}
+
+async function pollStatus() {
+  if (document.hidden) return;
+  try {
+    const st = await apiJson("/api/status");
+    const dot = $("usb-dot");
+    const txt = $("usb-text");
+    const banner = $("busy-banner");
+
+    dot.className = "usb-dot";
+    if (st.usb_state === "connected") {
+      dot.classList.add("ok");
+      txt.textContent = "Подключён";
+      banner.classList.add("hidden");
+    } else if (st.usb_state === "busy") {
+      txt.textContent = "Занят TRCC";
+      banner.classList.remove("hidden");
+    } else {
+      dot.classList.add("err");
+      txt.textContent = st.usb_state === "connecting" ? "Подключение..." : "Отключён";
+      banner.classList.add("hidden");
+    }
+
+    $("panel-id").textContent = st.panel ? `PM=${st.panel.pm} SUB=${st.panel.sub}` : "";
+    $("meta-res").textContent = `${st.settings.width}×${st.settings.height} • ${st.actual_fps || 0} FPS`;
+
+    const sn = st.sensors || {};
+    if (sn.gpu_temp != null) {
+      $("s-gpu").textContent = `${Math.round(sn.gpu_temp)}°C`;
+      setRing($("ring-gpu"), (sn.gpu_temp - 25) / 65);
+    }
+    if (sn.cpu_load != null) {
+      $("s-cpu").textContent = `${Math.round(sn.cpu_load)}%`;
+      setRing($("ring-cpu"), sn.cpu_load / 100);
+    }
+    if (sn.ram_used_gb != null) {
+      $("s-ram").textContent = `${Math.round(sn.ram_used_gb)}G`;
+      setRing($("ring-ram"), (sn.ram_percent || 0) / 100);
+    }
+
+    syncSettingsUI(st.settings);
+
+    const ds = (st.settings && st.settings.daily_sync) || {};
+    const syncRunning = !!st.daily_sync_running;
+    if ($("btn-daily-sync")) {
+      $("btn-daily-sync").disabled = syncRunning;
+      $("btn-daily-sync").textContent = syncRunning ? "Обновление..." : "Обновить базу";
+    }
+    if ($("btn-settings-sync")) {
+      $("btn-settings-sync").disabled = syncRunning;
+      $("btn-settings-sync").textContent = syncRunning ? "Обновление..." : "Обновить сейчас";
+    }
+    if ($("daily-sync-info")) {
+      $("daily-sync-info").textContent = syncRunning
+        ? st.daily_sync_note || "Синхронизация..."
+        : ds.last_summary || (st.index_total ? `В автобазе: ${st.index_total} обоев` : "");
+    }
+    if (wasDailySyncRunning && !syncRunning) {
+      loadLibrary();
+      if (catalogSource === "daily") loadCatalog(true);
+    }
+    wasDailySyncRunning = syncRunning;
+  } catch {
+    // ignore
+  }
+}
+
+function refreshPreview() {
+  if (document.hidden) {
+    setTimeout(refreshPreview, 1000);
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    $("preview-img").src = img.src;
+    setTimeout(refreshPreview, 500);
+  };
+  img.onerror = () => {
+    setTimeout(refreshPreview, 1000);
+  };
+  img.src = `/api/preview.jpg?t=${Date.now()}`;
+}
+
+function renderLibrary() {
+  const grid = $("lib-grid");
+  grid.innerHTML = "";
+
+  const filtered = allLibraryItems.filter((item) => {
+    const isMoving = item.kind === "live" || item.kind === "video" || item.kind === "gif" || (item.frame_count || 0) > 1;
+    if (libFilter === "live") return isMoving;
+    if (libFilter === "media") return !isMoving;
+    return true;
+  });
+
+  $("lib-count").textContent = `${filtered.length} шт.`;
+
+  for (const item of filtered) {
+    const el = document.createElement("div");
+    el.className = "lib-item" + (item.id === activeId ? " active" : "");
+
+    const thumb = document.createElement("img");
+    thumb.src = `/api/thumb/${encodeURIComponent(item.id)}?t=${Math.floor(item.created_at || 0)}`;
+    thumb.alt = item.name;
+    el.appendChild(thumb);
+
+    if (item.kind === "live") {
+      const pill = document.createElement("span");
+      pill.className = "lib-live-dot";
+      pill.textContent = "LIVE";
+      el.appendChild(pill);
+    } else {
+      if (item.kind === "video" || item.kind === "gif" || (item.frame_count || 0) > 1) {
+        const pill = document.createElement("span");
+        pill.className = "lib-video-dot";
+        pill.textContent = item.kind === "gif" ? "GIF" : "VIDEO";
+        el.appendChild(pill);
+      }
+      const delBtn = document.createElement("button");
+      delBtn.className = "lib-del";
+      delBtn.textContent = "✕";
+      delBtn.title = "Удалить";
+      delBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        await fetch(`/api/library/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        await pollStatus();
+        await loadLibrary();
+      });
+      el.appendChild(delBtn);
+    }
+
+    const info = document.createElement("div");
+    info.className = "lib-info";
+    const name = document.createElement("div");
+    name.className = "lib-name";
+    name.textContent = item.name;
+    const tag = document.createElement("div");
+    tag.className = "lib-tag";
+    const liveMotionOn = !(currentSettings && currentSettings.live_motion === false);
+    tag.textContent = item.kind === "live" ? "24 fps" : item.frame_count > 1 ? `${item.fps} fps` : liveMotionOn ? "HD • Live" : "HD";
+    info.append(name, tag);
+
+    el.appendChild(info);
+    el.addEventListener("click", async () => {
+      await apiJson("/api/play", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: item.id }),
+      });
+      activeId = item.id;
+      renderLibrary();
+    });
+    grid.appendChild(el);
+  }
+}
+
+async function loadLibrary() {
+  const data = await apiJson("/api/library");
+  allLibraryItems = data.items || [];
+  renderLibrary();
+}
+
+async function saveSettings(patch) {
+  const res = await apiJson("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  currentSettings = res.settings;
+  updateSlideshowButton(currentSettings);
+  if ("live_motion" in patch) {
+    const liveMotionOn = currentSettings.live_motion !== false;
+    if ($("live-motion-toggle")) $("live-motion-toggle").checked = liveMotionOn;
+    if ($("set-live-motion")) $("set-live-motion").checked = liveMotionOn;
+    renderLibrary();
+  }
+}
+
+function showProgress(pct, label, sub = "") {
+  $("progress-wrap").classList.remove("hidden");
+  $("progress-pct").textContent = `${pct}%`;
+  $("progress-fill").style.width = `${pct}%`;
+  $("progress-label").textContent = label;
+  $("progress-sub").textContent = sub;
+}
+
+function uploadFile(file) {
+  const fps = $("up-fps").value;
+  const fit = $("up-fit").value;
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", `/api/upload?fps=${encodeURIComponent(fps)}&fit=${encodeURIComponent(fit)}`);
+  xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+
+  showProgress(1, file.name, "Отправка...");
+  xhr.upload.onprogress = (ev) => {
+    if (ev.lengthComputable) {
+      const p = Math.max(1, Math.round((ev.loaded / ev.total) * 100));
+      showProgress(p, file.name, `${(ev.loaded / 1048576).toFixed(1)} / ${(ev.total / 1048576).toFixed(1)} МБ`);
+    }
+  };
+  xhr.onload = () => {
+    if (xhr.status !== 200) {
+      showProgress(0, "Ошибка загрузки", `HTTP ${xhr.status}`);
+      return;
+    }
+    const { job_id } = JSON.parse(xhr.responseText);
+    trackJob(job_id, file.name);
+  };
+  xhr.onerror = () => showProgress(0, "Ошибка сети", "Не удалось отправить файл");
+  xhr.send(file);
+}
+
+async function trackJob(jobId, label) {
+  while (true) {
+    try {
+      const job = await apiJson(`/api/job/${jobId}`);
+      const sub = job.total_est ? `${job.frame || 0} / ~${job.total_est}` : "";
+      showProgress(job.percent || 0, `${label}: ${job.message}`, sub);
+
+      if (job.status === "done") {
+        if (job.item_id) activeId = job.item_id;
+        await loadLibrary();
+        setTimeout(() => $("progress-wrap").classList.add("hidden"), 2200);
+        return true;
+      }
+      if (job.status === "error") return false;
+    } catch {
+      return false;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+function installedWallhavenIds() {
+  return new Set(allLibraryItems.map((it) => it.wallhaven_id).filter(Boolean));
+}
+
+function installedMoewallsSlugs() {
+  return new Set(allLibraryItems.map((it) => it.moewalls_slug).filter(Boolean));
+}
+
+function toggleCardVideoPreview(tw, img, playBtn, pageUrl) {
+  const existing = tw.querySelector("video");
+  if (existing) {
+    existing.pause();
+    existing.remove();
+    img.classList.remove("hidden");
+    playBtn.textContent = "▶";
+    return;
+  }
+  playBtn.disabled = true;
+  playBtn.textContent = "...";
+  apiJson(`/api/catalog/live-preview?page_url=${encodeURIComponent(pageUrl)}`)
+    .then((res) => {
+      if (!res.video_url) throw new Error("no video");
+      const vid = document.createElement("video");
+      vid.src = res.video_url;
+      vid.autoplay = true;
+      vid.loop = true;
+      vid.muted = true;
+      vid.playsInline = true;
+      img.classList.add("hidden");
+      tw.insertBefore(vid, tw.firstChild);
+      playBtn.textContent = "■";
+    })
+    .catch(() => {
+      playBtn.textContent = "▶";
+    })
+    .finally(() => {
+      playBtn.disabled = false;
+    });
+}
+
+function buildLiveCatalogCard(item, installed) {
+  const card = document.createElement("div");
+  card.className = "cat-card";
+
+  const tw = document.createElement("div");
+  tw.className = "cat-thumb-wrap";
+  const img = document.createElement("img");
+  img.src = item.thumb;
+  img.referrerPolicy = "no-referrer";
+  img.loading = "lazy";
+  const liveBadge = document.createElement("span");
+  liveBadge.className = "cat-live-badge";
+  liveBadge.textContent = "VIDEO";
+  const resBadge = document.createElement("span");
+  resBadge.className = "cat-res";
+  resBadge.textContent = item.resolution;
+  const playBtn = document.createElement("button");
+  playBtn.className = "cat-play-btn";
+  playBtn.title = "Предпросмотр видео";
+  playBtn.textContent = "▶";
+  playBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    toggleCardVideoPreview(tw, img, playBtn, item.page_url);
+  });
+  tw.append(img, liveBadge, resBadge, playBtn);
+
+  const foot = document.createElement("div");
+  foot.className = "cat-foot";
+  const meta = document.createElement("span");
+  meta.className = "cat-meta";
+  meta.textContent = item.title;
+  meta.title = item.title;
+  meta.style.overflow = "hidden";
+  meta.style.textOverflow = "ellipsis";
+  meta.style.whiteSpace = "nowrap";
+  meta.style.maxWidth = "155px";
+
+  const btn = document.createElement("button");
+  const isHere = installed.has(item.slug);
+  btn.className = "tool-btn " + (isHere ? "" : "primary");
+  btn.textContent = isHere ? "В списке ✓" : "На экран";
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    btn.textContent = "...";
+    try {
+      showProgress(4, item.title, "Загрузка живого видео...");
+      const { job_id } = await apiJson("/api/catalog/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          page_url: item.page_url,
+          name: item.title,
+          source: "moewalls",
+          moewalls_slug: item.slug,
+          fps: 20,
+        }),
+      });
+      const ok = await trackJob(job_id, item.title);
+      btn.textContent = ok ? "На экране ✓" : "Ошибка";
+      btn.className = "tool-btn";
+    } catch {
+      btn.textContent = "Ошибка";
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  foot.append(meta, btn);
+  card.append(tw, foot);
+  return card;
+}
+
+function buildPhotoCatalogCard(item, installed) {
+  const whId = item.wallhaven_id || item.id;
+  const card = document.createElement("div");
+  card.className = "cat-card";
+
+  const tw = document.createElement("div");
+  tw.className = "cat-thumb-wrap";
+  const img = document.createElement("img");
+  img.src = item.thumb;
+  img.referrerPolicy = "no-referrer";
+  img.loading = "lazy";
+  const resBadge = document.createElement("span");
+  resBadge.className = "cat-res";
+  resBadge.textContent = item.resolution;
+  tw.append(img, resBadge);
+
+  const foot = document.createElement("div");
+  foot.className = "cat-foot";
+  const meta = document.createElement("span");
+  meta.className = "cat-meta";
+  const mb = item.file_size ? `${(item.file_size / 1048576).toFixed(1)} МБ` : item.category;
+  meta.textContent = `#${whId} • ${mb}`;
+
+  const btn = document.createElement("button");
+  const isHere = installed.has(whId);
+  btn.className = "tool-btn " + (isHere ? "" : "primary");
+  btn.textContent = isHere ? "В списке ✓" : "На экран";
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    btn.textContent = "...";
+    try {
+      showProgress(4, `Wallhaven #${whId}`, "Скачивание...");
+      const { job_id } = await apiJson("/api/catalog/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: item.full_url,
+          name: `Wallhaven #${whId}`,
+          wallhaven_id: whId,
+        }),
+      });
+      const ok = await trackJob(job_id, `#${whId}`);
+      btn.textContent = ok ? "На экране ✓" : "Ошибка";
+      btn.className = "tool-btn";
+    } catch {
+      btn.textContent = "Ошибка";
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  foot.append(meta, btn);
+  card.append(tw, foot);
+  return card;
+}
+
+function maybeLoadMoreCatalog() {
+  if ($("view-catalog").classList.contains("hidden")) return;
+  if (catalogLoading || catalogPage >= catalogLastPage) return;
+  const sentinel = $("cat-sentinel");
+  if (!sentinel) return;
+  const rect = sentinel.getBoundingClientRect();
+  if (rect.top <= window.innerHeight + 450) {
+    catalogPage += 1;
+    loadCatalog(false);
+  }
+}
+
+async function loadCatalog(reset = true) {
+  if (catalogLoading) return;
+  catalogLoading = true;
+  let receivedCount = 0;
+  const hint = $("cat-loading-hint");
+  if (reset) {
+    catalogPage = 1;
+    $("cat-grid").innerHTML = "";
+    $("cat-total").textContent = "Загрузка...";
+    if (hint) hint.classList.add("hidden");
+  } else if (hint) {
+    hint.textContent = "Загружаю ещё...";
+    hint.classList.remove("hidden");
+  }
+  const q = $("cat-q").value.trim();
+
+  try {
+    const grid = $("cat-grid");
+    if (catalogSource === "live") {
+      const data = await apiJson(
+        `/api/catalog/live?q=${encodeURIComponent(q)}&cat=${encodeURIComponent(liveCategory)}&page=${catalogPage}`
+      );
+      catalogLastPage = data.last_page || 1;
+      $("cat-total").textContent = `${Number(data.total || 0).toLocaleString("ru-RU")}+ живых видео`;
+      const installed = installedMoewallsSlugs();
+      const items = data.items || [];
+      receivedCount = items.length;
+      for (const item of items) {
+        grid.appendChild(buildLiveCatalogCard(item, installed));
+      }
+      return;
+    }
+
+    if (catalogSource === "daily") {
+      const data = await apiJson(
+        `/api/catalog/daily?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(dailyKind)}&page=${catalogPage}`
+      );
+      catalogLastPage = data.last_page || 1;
+      const upd = data.updated_date ? ` • обн. ${data.updated_date}` : "";
+      $("cat-total").textContent = `${Number(data.total || 0).toLocaleString("ru-RU")} в базе${upd}`;
+      const installedSlugs = installedMoewallsSlugs();
+      const installedWh = installedWallhavenIds();
+      const items = data.items || [];
+      receivedCount = items.length;
+      for (const item of items) {
+        if (item.kind === "video") {
+          grid.appendChild(buildLiveCatalogCard(item, installedSlugs));
+        } else {
+          grid.appendChild(buildPhotoCatalogCard(item, installedWh));
+        }
+      }
+      return;
+    }
+
+    const sort = $("cat-sort").value;
+    const cat = $("cat-type").value;
+    const wide = $("cat-wide").checked ? "1" : "0";
+    const data = await apiJson(
+      `/api/catalog?q=${encodeURIComponent(q)}&cat=${encodeURIComponent(cat)}&sort=${encodeURIComponent(sort)}&wide=${wide}&page=${catalogPage}`
+    );
+    catalogLastPage = data.last_page || 1;
+    $("cat-total").textContent = `${Number(data.total || 0).toLocaleString("ru-RU")} обоев`;
+
+    const installed = installedWallhavenIds();
+    const items = data.items || [];
+    receivedCount = items.length;
+    for (const item of items) {
+      grid.appendChild(buildPhotoCatalogCard(item, installed));
+    }
+  } catch {
+    $("cat-total").textContent = "Ошибка каталога";
+  } finally {
+    catalogLoading = false;
+    if (hint) hint.classList.add("hidden");
+    if (receivedCount > 0 && catalogPage < catalogLastPage) {
+      setTimeout(maybeLoadMoreCatalog, 150);
+    }
+  }
+}
+
+function switchView(view) {
+  ["main", "catalog", "settings"].forEach((v) => {
+    $(`view-${v}`).classList.toggle("hidden", v !== view);
+  });
+  document.querySelectorAll("#main-nav .rail-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === view);
+  });
+  if (view === "catalog" && !catalogLoadedOnce) {
+    catalogLoadedOnce = true;
+    loadCatalog(true);
+  }
+}
+
+function triggerUsbReset(btn) {
+  if (btn) btn.disabled = true;
+  $("usb-text").textContent = "Сброс USB...";
+  apiJson("/api/usb-reset", { method: "POST" })
+    .finally(() => {
+      setTimeout(() => {
+        if (btn) btn.disabled = false;
+        pollStatus();
+      }, 2800);
+    });
+}
+
+function wireEvents() {
+  $("main-nav").addEventListener("click", (e) => {
+    const btn = e.target.closest(".rail-btn");
+    if (btn) switchView(btn.dataset.view);
+  });
+
+  $("btn-reconnect").addEventListener("click", () => {
+    apiJson("/api/reconnect", { method: "POST" }).then(pollStatus);
+  });
+
+  $("btn-usb-reset").addEventListener("click", () => triggerUsbReset($("btn-usb-reset")));
+  $("btn-panel-reset").addEventListener("click", () => triggerUsbReset($("btn-panel-reset")));
+  $("btn-panel-reconnect").addEventListener("click", () => {
+    apiJson("/api/reconnect", { method: "POST" }).then(pollStatus);
+  });
+
+  $("btn-open-catalog").addEventListener("click", () => switchView("catalog"));
+
+  $("live-motion-toggle").addEventListener("change", () => {
+    saveSettings({ live_motion: $("live-motion-toggle").checked });
+  });
+  $("set-live-motion").addEventListener("change", () => {
+    saveSettings({ live_motion: $("set-live-motion").checked });
+  });
+
+  $("btn-pause").addEventListener("click", () => {
+    const ssOn = !!(currentSettings && currentSettings.slideshow && currentSettings.slideshow.enabled);
+    saveSettings({ slideshow: { enabled: !ssOn } });
+  });
+
+  $("btn-next").addEventListener("click", async () => {
+    const res = await apiJson("/api/next", { method: "POST" });
+    activeId = res.active_id;
+    renderLibrary();
+  });
+
+  $("lib-tabs").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg");
+    if (!btn) return;
+    libFilter = btn.dataset.filter;
+    document.querySelectorAll("#lib-tabs .seg").forEach((t) => t.classList.toggle("active", t === btn));
+    renderLibrary();
+  });
+
+  const dz = $("drop-zone");
+  const fi = $("file-input");
+  $("btn-pick-file").addEventListener("click", () => fi.click());
+  fi.addEventListener("change", () => {
+    if (fi.files && fi.files[0]) uploadFile(fi.files[0]);
+    fi.value = "";
+  });
+  dz.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dz.classList.add("dragover");
+  });
+  dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+  dz.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dz.classList.remove("dragover");
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) uploadFile(e.dataTransfer.files[0]);
+  });
+
+  $("btn-url-install").addEventListener("click", async () => {
+    const url = $("url-input").value.trim();
+    if (!url) return;
+    const btn = $("btn-url-install");
+    btn.disabled = true;
+    try {
+      showProgress(4, "По ссылке", url.slice(0, 50));
+      const { job_id } = await apiJson("/api/catalog/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, fps: Number($("up-fps").value), fit: $("up-fit").value }),
+      });
+      const ok = await trackJob(job_id, "По ссылке");
+      if (ok) $("url-input").value = "";
+    } catch {
+      showProgress(0, "Ошибка", "Нужна прямая ссылка http(s)://");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Catalog
+  $("cat-source-tabs").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg");
+    if (!btn) return;
+    catalogSource = btn.dataset.source || "live";
+    document.querySelectorAll("#cat-source-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    $("cat-live-presets").classList.toggle("hidden", catalogSource !== "live");
+    $("cat-daily-filters").classList.toggle("hidden", catalogSource !== "daily");
+    $("cat-presets").classList.toggle("hidden", catalogSource !== "photo");
+    $("cat-wallhaven-filters").classList.toggle("hidden", catalogSource !== "photo");
+    $("cat-q").placeholder =
+      catalogSource === "daily"
+        ? "Фильтр по накопленной базе (на русском или англ.)..."
+        : "Поиск на русском или англ. (киберпанк, самурай, порше, аниме, космос, дождь, волк)...";
+    loadCatalog(true);
+  });
+  $("btn-daily-sync").addEventListener("click", async () => {
+    $("btn-daily-sync").disabled = true;
+    $("btn-daily-sync").textContent = "Обновление...";
+    await apiJson("/api/daily-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: true }),
+    });
+    wasDailySyncRunning = true;
+    setTimeout(pollStatus, 600);
+  });
+  $("btn-settings-sync").addEventListener("click", () => $("btn-daily-sync").click());
+  $("daily-sync-enabled").addEventListener("change", () => {
+    saveSettings({ daily_sync: { enabled: $("daily-sync-enabled").checked } });
+  });
+  $("btn-cat-search").addEventListener("click", () => loadCatalog(true));
+  $("cat-q").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") loadCatalog(true);
+  });
+  $("cat-live-presets").addEventListener("click", (e) => {
+    const btn = e.target.closest(".chip-btn");
+    if (!btn) return;
+    document.querySelectorAll("#cat-live-presets .chip-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    if (btn.dataset.q !== undefined) {
+      $("cat-q").value = btn.dataset.q;
+    } else {
+      liveCategory = btn.dataset.cat || "latest";
+      $("cat-q").value = "";
+    }
+    loadCatalog(true);
+  });
+  $("cat-daily-filters").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg");
+    if (!btn) return;
+    dailyKind = btn.dataset.kind || "all";
+    document.querySelectorAll("#cat-daily-filters .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    loadCatalog(true);
+  });
+  $("cat-presets").addEventListener("click", (e) => {
+    const btn = e.target.closest(".chip-btn");
+    if (!btn) return;
+    document.querySelectorAll("#cat-presets .chip-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    $("cat-q").value = btn.dataset.q || "";
+    loadCatalog(true);
+  });
+  ["cat-sort", "cat-type", "cat-wide"].forEach((id) => $(id).addEventListener("change", () => loadCatalog(true)));
+  if ("IntersectionObserver" in window && $("cat-sentinel")) {
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) maybeLoadMoreCatalog();
+      },
+      { rootMargin: "450px 0px" }
+    );
+    obs.observe($("cat-sentinel"));
+  }
+  window.addEventListener("scroll", maybeLoadMoreCatalog, { passive: true });
+
+  // Settings — HUD style cards
+  $("ov-style-cards").addEventListener("click", (e) => {
+    const card = e.target.closest(".style-card");
+    if (!card) return;
+    document.querySelectorAll("#ov-style-cards .style-card").forEach((c) => c.classList.toggle("active", c === card));
+    saveSettings({ overlay: { style: card.dataset.style } });
+  });
+
+  // Settings — 5-point visual position map
+  $("ov-pos-map").addEventListener("click", (e) => {
+    const dot = e.target.closest(".pos-dot");
+    if (!dot) return;
+    document.querySelectorAll("#ov-pos-map .pos-dot").forEach((d) => d.classList.toggle("active", d === dot));
+    saveSettings({ overlay: { position: dot.dataset.pos } });
+  });
+
+  ["ov-enabled", "ov-gpu", "ov-cpu", "ov-ram", "ov-clock"].forEach((id) =>
+    $(id).addEventListener("change", () =>
+      saveSettings({
+        overlay: {
+          enabled: $("ov-enabled").checked,
+          show_gpu: $("ov-gpu").checked,
+          show_cpu: $("ov-cpu").checked,
+          show_ram: $("ov-ram").checked,
+          show_clock: $("ov-clock").checked,
+        },
+      })
+    )
+  );
+
+  // Settings — segmented controls
+  $("ss-interval-segs").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg");
+    if (!btn) return;
+    const val = Number(btn.dataset.val);
+    setSegActive("ss-interval-segs", val);
+    saveSettings({ slideshow: val === 0 ? { enabled: false } : { enabled: true, interval_sec: val } });
+  });
+
+  $("ss-mode-segs").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg");
+    if (!btn) return;
+    setSegActive("ss-mode-segs", btn.dataset.val);
+    saveSettings({ slideshow: { mode: btn.dataset.val } });
+  });
+
+  $("ss-cat").addEventListener("change", () => {
+    saveSettings({ slideshow: { category: $("ss-cat").value } });
+  });
+
+  $("btn-fetch").addEventListener("click", async () => {
+    const btn = $("btn-fetch");
+    btn.disabled = true;
+    try {
+      showProgress(5, "Wallhaven HD", "Подготовка...");
+      const { job_id } = await apiJson("/api/wallpapers/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ category: $("ss-cat").value, count: 4 }),
+      });
+      await trackJob(job_id, "Wallhaven HD");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("set-res-segs").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg");
+    if (!btn) return;
+    setSegActive("set-res-segs", btn.dataset.val);
+    const [w, h] = btn.dataset.val.split("x").map(Number);
+    saveSettings({ width: w, height: h, auto_resolution: false });
+  });
+
+  $("set-rot-segs").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg");
+    if (!btn) return;
+    setSegActive("set-rot-segs", btn.dataset.val);
+    saveSettings({ rotation: Number(btn.dataset.val), rotation_locked: true });
+  });
+
+  $("set-fps-segs").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg");
+    if (!btn) return;
+    setSegActive("set-fps-segs", btn.dataset.val);
+    saveSettings({ fps: Number(btn.dataset.val) });
+  });
+}
+
+wireEvents();
+pollStatus().then(loadLibrary);
+setInterval(pollStatus, 1000);
+refreshPreview();
