@@ -35,7 +35,7 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.3-native"
+APP_VERSION = "3.4-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -81,6 +81,7 @@ DEFAULT_CONFIG = {
         "overlay_mask": 0,
         "gif_delay_ms": 200,
         "brightness": 1.65,
+        "last_item_id": "",
     },
 }
 
@@ -110,6 +111,10 @@ class WonderApp:
 
         self.lcd = UsbLcdBridge() if USBLCDNEW_EXE.exists() else WonderLCD()
         self.aorus = AorusLcdPanel()
+        self._aorus_state_lock = threading.Lock()
+        self._aorus_push_busy = False
+        self._aorus_active_job_id: str | None = None
+        self._aorus_pending_item: str | None = None
         self.usb_lock = threading.Lock()
         self.usb_state = "connecting"  # connected | busy | disconnected | error
         self.usb_message = "Поиск экрана 87AD:70DB..."
@@ -442,73 +447,112 @@ class WonderApp:
             except Exception:
                 pass
 
+    def aorus_status_dict(self) -> dict:
+        st = dict(self.aorus.status)
+        st["uploading"] = bool(self.aorus.uploading or self._aorus_push_busy)
+        st["last_item_id"] = (self.get_cfg().get("aorus") or {}).get("last_item_id", "")
+        return st
+
     def push_to_aorus(self, item_id: str) -> str:
         target_id = item_id or self.get_cfg().get("active_id", "live:aurora")
+        if not live_themes.is_live(target_id) and not self.library.get_item(target_id):
+            target_id = self.get_cfg().get("active_id", "live:aurora")
         item_meta = self.library.get_item(target_id)
         label = item_meta.get("name", target_id) if item_meta else target_id
-        job_id = self.library.create_job(f"RTX 5090: {label}", "Подготовка 320×170...")
+
+        with self._aorus_state_lock:
+            if self._aorus_push_busy and self._aorus_active_job_id:
+                self._aorus_pending_item = target_id
+                return self._aorus_active_job_id
+            job_id = self.library.create_job(f"RTX 5090: {label}", "Подготовка 320×170...")
+            self._aorus_push_busy = True
+            self._aorus_active_job_id = job_id
+            self._aorus_pending_item = None
 
         def run() -> None:
+            cur_id = target_id
             try:
-                ao_cfg = self.get_cfg().get("aorus") or {}
-                pref_delay = max(60, min(255, int(ao_cfg.get("gif_delay_ms", 200))))
-                bright = max(1.0, min(2.0, float(ao_cfg.get("brightness", 1.65))))
-                ov_mask = int(ao_cfg.get("overlay_mask", 0))
-                if live_themes.is_live(target_id):
-                    self.library.update_job(job_id, percent=8, message="Рендер живой темы 320×170...")
-                    snap = self.sensors.get()
-                    dt = pref_delay / 1000.0
-                    pil_frames = [
-                        live_themes.render_live_image(target_id, 320, 170, i * dt, snap)
-                        for i in range(14)
-                    ]
-                    self.aorus.set_display(ov_mask)
-                    self.aorus.upload_gif(
-                        pil_frames,
-                        delay_ms=pref_delay,
-                        brightness=bright,
-                        progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
-                    )
-                else:
-                    raw_frames = self._load_item_frames(target_id)
-                    if not raw_frames:
-                        raise RuntimeError("Обои не найдены")
-                    self.aorus.set_display(ov_mask)
-                    if len(raw_frames) == 1:
-                        with Image.open(io.BytesIO(raw_frames[0])) as im:
-                            self.aorus.upload_image(
-                                im,
-                                save_nvram=False,
-                                brightness=bright,
-                                progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
-                            )
-                    else:
-                        max_gif_frames = 16
-                        fps = max(1, int((item_meta or {}).get("fps", 20) or 20))
-                        if len(raw_frames) <= max_gif_frames * 2:
-                            step = max(1, len(raw_frames) // max_gif_frames)
-                            delay_ms = min(255, max(pref_delay, int(1000 * step / fps)))
-                        else:
-                            # Keep exact 1.0x real-time speed by stepping dt = pref_delay across frames
-                            step = max(1, round(fps * pref_delay / 1000.0))
-                            delay_ms = pref_delay
-                        picked = raw_frames[::step][:max_gif_frames]
-                        pil_frames: list[Image.Image] = []
-                        for rf in picked:
-                            with Image.open(io.BytesIO(rf)) as im:
-                                pil_frames.append(im.convert("RGB"))
+                while True:
+                    ao_cfg = self.get_cfg().get("aorus") or {}
+                    pref_delay = max(60, min(255, int(ao_cfg.get("gif_delay_ms", 200))))
+                    bright = max(1.0, min(2.0, float(ao_cfg.get("brightness", 1.65))))
+                    ov_mask = int(ao_cfg.get("overlay_mask", 0))
+                    if not live_themes.is_live(cur_id) and not self.library.get_item(cur_id):
+                        cur_id = self.get_cfg().get("active_id", "live:aurora")
+                    cur_meta = self.library.get_item(cur_id)
+
+                    if live_themes.is_live(cur_id):
+                        self.library.update_job(job_id, percent=8, message="Рендер живой темы 320×170...")
+                        snap = self.sensors.get()
+                        dt = pref_delay / 1000.0
+                        pil_frames = [
+                            live_themes.render_live_image(cur_id, 320, 170, i * dt, snap)
+                            for i in range(14)
+                        ]
+                        self.aorus.set_display(ov_mask)
                         self.aorus.upload_gif(
                             pil_frames,
-                            delay_ms=delay_ms,
+                            delay_ms=pref_delay,
                             brightness=bright,
                             progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
                         )
+                    else:
+                        raw_frames = self._load_item_frames(cur_id)
+                        if not raw_frames:
+                            raise RuntimeError("Обои не найдены")
+                        self.aorus.set_display(ov_mask)
+                        if len(raw_frames) == 1:
+                            with Image.open(io.BytesIO(raw_frames[0])) as im:
+                                self.aorus.upload_image(
+                                    im,
+                                    save_nvram=False,
+                                    brightness=bright,
+                                    progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
+                                )
+                        else:
+                            max_gif_frames = 16
+                            fps = max(1, int((cur_meta or {}).get("fps", 20) or 20))
+                            if len(raw_frames) <= max_gif_frames * 2:
+                                step = max(1, len(raw_frames) // max_gif_frames)
+                                delay_ms = min(255, max(pref_delay, int(1000 * step / fps)))
+                            else:
+                                # Keep exact 1.0x real-time speed by stepping dt = pref_delay across frames
+                                step = max(1, round(fps * pref_delay / 1000.0))
+                                delay_ms = pref_delay
+                            picked = raw_frames[::step][:max_gif_frames]
+                            pil_frames: list[Image.Image] = []
+                            for rf in picked:
+                                with Image.open(io.BytesIO(rf)) as im:
+                                    pil_frames.append(im.convert("RGB"))
+                            self.aorus.upload_gif(
+                                pil_frames,
+                                delay_ms=delay_ms,
+                                brightness=bright,
+                                progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
+                            )
+
+                    self.update_cfg({"aorus": {"last_item_id": cur_id}})
+
+                    with self._aorus_state_lock:
+                        next_id = self._aorus_pending_item
+                        self._aorus_pending_item = None
+                    if next_id:
+                        cur_id = next_id
+                        self.library.update_job(job_id, percent=6, message="Применяю обновлённые настройки на RTX 5090...")
+                        continue
+                    break
 
                 self.library.update_job(
-                    job_id, status="done", percent=100, item_id=target_id, message="Отправлено на RTX 5090!"
+                    job_id, status="done", percent=100, message="Отправлено на RTX 5090!"
                 )
             except Exception as exc:
+                with self._aorus_state_lock:
+                    self._aorus_pending_item = None
                 self.library.update_job(job_id, status="error", message=str(exc))
+            finally:
+                with self._aorus_state_lock:
+                    self._aorus_push_busy = False
+                    self._aorus_active_job_id = None
 
         threading.Thread(target=run, daemon=True).start()
         return job_id
@@ -953,7 +997,7 @@ def make_handler(app: WonderApp):
                         "daily_sync_running": app._daily_sync_running,
                         "daily_sync_note": app._daily_sync_note,
                         "index_total": len(idx.get("items", [])),
-                        "aorus": app.aorus.status,
+                        "aorus": app.aorus_status_dict(),
                         "sensors": app.sensors.get().to_dict(),
                         "settings": cfg,
                     }
@@ -1183,7 +1227,22 @@ def make_handler(app: WonderApp):
                     if "brightness" in body:
                         br = max(1.0, min(2.0, float(body["brightness"])))
                         app.update_cfg({"aorus": {"brightness": br}})
-                    self._send_json({"ok": True, "aorus": app.aorus.status})
+
+                    needs_reupload = ("gif_delay_ms" in body) or ("brightness" in body)
+                    should_apply = bool(body.get("apply", needs_reupload))
+                    job_id = None
+                    if should_apply:
+                        if not app.aorus.status.get("connected"):
+                            app.aorus.probe()
+                        if app.aorus.status.get("connected"):
+                            ao_cfg = app.get_cfg().get("aorus") or {}
+                            target_id = ao_cfg.get("last_item_id") or app.get_cfg().get("active_id", "live:aurora")
+                            job_id = app.push_to_aorus(target_id)
+
+                    resp = {"ok": True, "aorus": app.aorus_status_dict()}
+                    if job_id:
+                        resp["job_id"] = job_id
+                    self._send_json(resp)
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
