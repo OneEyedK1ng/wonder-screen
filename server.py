@@ -35,7 +35,7 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.2-native"
+APP_VERSION = "3.3-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -80,6 +80,7 @@ DEFAULT_CONFIG = {
         "sensor_feed": False,
         "overlay_mask": 0,
         "gif_delay_ms": 200,
+        "brightness": 1.65,
     },
 }
 
@@ -451,6 +452,7 @@ class WonderApp:
             try:
                 ao_cfg = self.get_cfg().get("aorus") or {}
                 pref_delay = max(60, min(255, int(ao_cfg.get("gif_delay_ms", 200))))
+                bright = max(1.0, min(2.0, float(ao_cfg.get("brightness", 1.65))))
                 ov_mask = int(ao_cfg.get("overlay_mask", 0))
                 if live_themes.is_live(target_id):
                     self.library.update_job(job_id, percent=8, message="Рендер живой темы 320×170...")
@@ -464,6 +466,7 @@ class WonderApp:
                     self.aorus.upload_gif(
                         pil_frames,
                         delay_ms=pref_delay,
+                        brightness=bright,
                         progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
                     )
                 else:
@@ -476,6 +479,7 @@ class WonderApp:
                             self.aorus.upload_image(
                                 im,
                                 save_nvram=False,
+                                brightness=bright,
                                 progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
                             )
                     else:
@@ -496,6 +500,7 @@ class WonderApp:
                         self.aorus.upload_gif(
                             pil_frames,
                             delay_ms=delay_ms,
+                            brightness=bright,
                             progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
                         )
 
@@ -1175,6 +1180,9 @@ def make_handler(app: WonderApp):
                     if "gif_delay_ms" in body:
                         d_ms = max(60, min(255, int(body["gif_delay_ms"])))
                         app.update_cfg({"aorus": {"gif_delay_ms": d_ms}})
+                    if "brightness" in body:
+                        br = max(1.0, min(2.0, float(body["brightness"])))
+                        app.update_cfg({"aorus": {"brightness": br}})
                     self._send_json({"ok": True, "aorus": app.aorus.status})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)

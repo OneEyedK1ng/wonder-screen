@@ -102,6 +102,7 @@ function syncSettingsUI(s) {
   const ao = s.aorus || {};
   if ($("aorus-sensor-feed")) $("aorus-sensor-feed").checked = !!ao.sensor_feed;
   if ($("aorus-gif-speed")) $("aorus-gif-speed").value = String(ao.gif_delay_ms || 200);
+  if ($("aorus-brightness")) $("aorus-brightness").value = String(ao.brightness || 1.65);
 }
 
 async function pollStatus() {
@@ -736,6 +737,15 @@ function wireEvents() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ gif_delay_ms: Number($("aorus-gif-speed").value) }),
+      }).then(pollStatus);
+    });
+  }
+  if ($("aorus-brightness")) {
+    $("aorus-brightness").addEventListener("change", () => {
+      apiJson("/api/aorus/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ brightness: Number($("aorus-brightness").value) }),
       }).then(pollStatus);
     });
   }

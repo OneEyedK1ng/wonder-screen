@@ -9,7 +9,7 @@ import time
 from typing import Callable
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageEnhance, ImageOps
 
 
 class _NvI2cInfoV3(ctypes.Structure):
@@ -170,6 +170,20 @@ class _NvApiI2c:
         if rc != 0:
             raise NvApiError(f"NvAPI_I2CReadEx (0x{addr7:02X} port {port}) error {rc}")
         return bytes(buf)
+
+
+def enhance_for_lcd(img: Image.Image, brightness: float = 1.65) -> Image.Image:
+    """Apply smooth gamma midtone lift + vibrance boost so dark art stays vivid behind case glass."""
+    if brightness <= 1.01:
+        return img
+    t = max(0.0, min(1.0, (brightness - 1.0) / 0.7))
+    gamma = 1.0 - 0.38 * t
+    gain = 1.0 + 0.30 * t
+    sat = 1.0 + 0.22 * t
+    arr = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+    lifted = np.clip((arr ** gamma) * gain * 255.0, 0.0, 255.0).astype(np.uint8)
+    out = Image.fromarray(lifted, mode="RGB")
+    return ImageEnhance.Color(out).enhance(sat)
 
 
 def encode_rgb565_le(img: Image.Image, width: int = 320, height: int = 170) -> bytes:
@@ -443,10 +457,18 @@ class AorusLcdPanel:
         img: Image.Image,
         save_nvram: bool = False,
         progress_cb: Callable[[int, str], None] | None = None,
+        brightness: float = 1.65,
     ) -> None:
         # Send static images as a 2-frame RLE GIF (4 KB sector erase): reliable path on RTX 5090 FW 1.3/1.4.
         fitted = ImageOps.fit(img.convert("RGB"), (self.WIDTH, self.HEIGHT), Image.Resampling.LANCZOS)
-        self.upload_gif([fitted, fitted], delay_ms=255, save_nvram=save_nvram, progress_cb=progress_cb, quantize_colors=96)
+        self.upload_gif(
+            [fitted, fitted],
+            delay_ms=255,
+            save_nvram=save_nvram,
+            progress_cb=progress_cb,
+            quantize_colors=96,
+            brightness=brightness,
+        )
 
     def upload_gif(
         self,
@@ -456,6 +478,7 @@ class AorusLcdPanel:
         progress_cb: Callable[[int, str], None] | None = None,
         quantize_colors: int = 64,
         max_payload_bytes: int = 480_000,
+        brightness: float = 1.65,
     ) -> None:
         if not frames:
             raise ValueError("Нет кадров для GIF")
@@ -466,6 +489,8 @@ class AorusLcdPanel:
 
         def _prep(fr: Image.Image) -> bytes:
             im = ImageOps.fit(fr.convert("RGB"), (self.WIDTH, self.HEIGHT), Image.Resampling.LANCZOS)
+            if brightness > 1.01:
+                im = enhance_for_lcd(im, brightness)
             if quantize_colors > 0:
                 im = im.quantize(
                     colors=quantize_colors,
