@@ -35,7 +35,7 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.0-native"
+APP_VERSION = "3.1-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -474,11 +474,11 @@ class WonderApp:
                                 progress_cb=lambda pct, msg: self.library.update_job(job_id, percent=pct, message=msg),
                             )
                     else:
-                        max_gif_frames = 28
+                        max_gif_frames = 16
                         step = max(1, len(raw_frames) // max_gif_frames)
                         picked = raw_frames[::step][:max_gif_frames]
                         fps = int((item_meta or {}).get("fps", 20) or 20)
-                        delay_ms = max(45, min(140, int(1000 * step / max(fps, 1))))
+                        delay_ms = max(60, min(160, int(1000 * step / max(fps, 1))))
                         pil_frames: list[Image.Image] = []
                         for rf in picked:
                             with Image.open(io.BytesIO(rf)) as im:
@@ -1123,6 +1123,23 @@ def make_handler(app: WonderApp):
 
             if path == "/api/aorus/probe":
                 self._send_json(app.aorus.probe())
+                return
+
+            if path == "/api/aorus/recover":
+                job_id = app.library.create_job("Сброс RTX 5090 LCD", "Запуск восстановления...")
+
+                def _run_rec() -> None:
+                    try:
+                        app.aorus.recover_panel(
+                            target_mode=0,
+                            progress_cb=lambda pct, msg: app.library.update_job(job_id, percent=pct, message=msg),
+                        )
+                        app.library.update_job(job_id, status="done", percent=100, message="Экранчик 5090 восстановлен!")
+                    except Exception as exc:
+                        app.library.update_job(job_id, status="error", message=str(exc))
+
+                threading.Thread(target=_run_rec, daemon=True).start()
+                self._send_json({"job_id": job_id})
                 return
 
             if path == "/api/aorus/push":

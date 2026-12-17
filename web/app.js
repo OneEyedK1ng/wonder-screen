@@ -668,6 +668,20 @@ function wireEvents() {
       apiJson("/api/aorus/probe", { method: "POST" }).then(pollStatus);
     });
   }
+  if ($("btn-aorus-recover")) {
+    $("btn-aorus-recover").addEventListener("click", async () => {
+      const btn = $("btn-aorus-recover");
+      btn.disabled = true;
+      try {
+        showProgress(5, "Сброс RTX 5090", "Перезапуск экранчика...");
+        const { job_id } = await apiJson("/api/aorus/recover", { method: "POST" });
+        await trackJob(job_id, "RTX 5090");
+        pollStatus();
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
   if ($("btn-aorus-power")) {
     $("btn-aorus-power").addEventListener("click", () => {
       const nextOn = $("btn-aorus-power").dataset.nextPower !== "0";

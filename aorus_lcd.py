@@ -376,12 +376,16 @@ class AorusLcdPanel:
         gpu = self._require_gpu()
         total = len(payload)
         nchunks = total // self.FRAME_SIZE + 1
-        auto_mode = 2 if total >= 20480 else 1
+        # Always use 4 KB sector erase (1), NEVER 64 KB block erase (2): GCC's 64 KB path
+        # aborts early on RTX 5090 Master firmware and leaves GIFs stuck on "Loading".
+        erase_mode = 1
+        erase_cnt = (nchunks * self.FRAME_SIZE) // 0x1000 + 1
+        header_wait = max(1.0, 0.3 + erase_cnt * 0.1)
 
         hdr = bytearray(self.FRAME_SIZE)
         hdr[0] = self.OP_UPLOAD_HDR
         hdr[1:5] = self.MAGIC
-        struct.pack_into(">IBIHBB", hdr, 5, fb_addr, flag, nchunks, nframes, min(255, max(0, delay_ms)), auto_mode)
+        struct.pack_into(">IBIHBB", hdr, 5, fb_addr, flag, nchunks, nframes, min(255, max(0, delay_ms)), erase_mode)
 
         self.uploading = True
         try:
@@ -392,14 +396,21 @@ class AorusLcdPanel:
                     time.sleep(0.2)
 
                 if progress_cb:
-                    progress_cb(10, "Старт передачи на RTX 5090 (0x61)...")
+                    progress_cb(8, "Старт передачи на RTX 5090 (0x61)...")
                 self._nvapi.write(gpu, self.ADDR, self._cmd_frame(self.OP_UPLOAD_MARK, b"\x01"), self.PORT)
                 time.sleep(0.5)
 
                 if progress_cb:
-                    progress_cb(15, f"Заголовок ({nchunks} пакетов)...")
+                    progress_cb(12, f"Очистка памяти 5090 (~{header_wait:.0f}с, {erase_cnt} сект.)...")
                 self._nvapi.write(gpu, self.ADDR, bytes(hdr), self.PORT)
-                time.sleep(1.0)
+                waited = 0.0
+                while waited < header_wait:
+                    step_s = min(0.5, header_wait - waited)
+                    time.sleep(step_s)
+                    waited += step_s
+                    if progress_cb:
+                        epct = 12 + int((waited / header_wait) * 10)
+                        progress_cb(epct, f"Очистка памяти 5090 ({waited:.0f}/{header_wait:.0f}с)...")
 
                 for c in range(nchunks):
                     start = c * self.FRAME_SIZE
@@ -409,11 +420,11 @@ class AorusLcdPanel:
                     self._nvapi.write(gpu, self.ADDR, bytes(chunk), self.PORT)
                     time.sleep(0.01)
                     if progress_cb and (c % 25 == 0 or c + 1 == nchunks):
-                        pct = 15 + int(((c + 1) / max(nchunks, 1)) * 80)
+                        pct = 22 + int(((c + 1) / max(nchunks, 1)) * 75)
                         progress_cb(pct, f"Отправка на 5090: {c + 1}/{nchunks}")
 
                 self._nvapi.write(gpu, self.ADDR, self._cmd_frame(self.OP_UPLOAD_MARK, b"\x02"), self.PORT)
-                time.sleep(0.08)
+                time.sleep(0.15)
 
                 target_mode = mode_after if mode_after is not None else mode_before
                 if mode_after is not None:
@@ -430,36 +441,48 @@ class AorusLcdPanel:
     def upload_image(
         self,
         img: Image.Image,
-        save_nvram: bool = True,
+        save_nvram: bool = False,
         progress_cb: Callable[[int, str], None] | None = None,
     ) -> None:
-        rgb565 = encode_rgb565_le(img, self.WIDTH, self.HEIGHT)
-        payload = self.DESCRIPTOR + rgb565
-        self._upload_payload(
-            payload=payload,
-            fb_addr=self.FB_STATIC,
-            flag=1,
-            nframes=0,
-            delay_ms=0,
-            mode_after=3,
-            mode_before=None,
-            save_nvram=save_nvram,
-            progress_cb=progress_cb,
-        )
+        # Send static images as a 2-frame RLE GIF (4 KB sector erase): reliable path on RTX 5090 FW 1.3/1.4.
+        fitted = ImageOps.fit(img.convert("RGB"), (self.WIDTH, self.HEIGHT), Image.Resampling.LANCZOS)
+        self.upload_gif([fitted, fitted], delay_ms=255, save_nvram=save_nvram, progress_cb=progress_cb, quantize_colors=96)
 
     def upload_gif(
         self,
         frames: list[Image.Image],
-        delay_ms: int = 65,
+        delay_ms: int = 80,
         save_nvram: bool = False,
         progress_cb: Callable[[int, str], None] | None = None,
+        quantize_colors: int = 64,
+        max_payload_bytes: int = 480_000,
     ) -> None:
         if not frames:
             raise ValueError("Нет кадров для GIF")
+        if len(frames) == 1:
+            frames = [frames[0], frames[0]]
         if progress_cb:
-            progress_cb(5, f"Сжатие RLE ({len(frames)} кадров 320×170)...")
+            progress_cb(4, f"Сжатие RLE ({len(frames)} кадров 320×170)...")
 
-        blobs = [compress_rle(encode_rgb565_le(fr, self.WIDTH, self.HEIGHT)) for fr in frames]
+        def _prep(fr: Image.Image) -> bytes:
+            im = ImageOps.fit(fr.convert("RGB"), (self.WIDTH, self.HEIGHT), Image.Resampling.LANCZOS)
+            if quantize_colors > 0:
+                im = im.quantize(
+                    colors=quantize_colors,
+                    method=Image.Quantize.FASTOCTREE,
+                    dither=Image.Dither.NONE,
+                ).convert("RGB")
+            return compress_rle(encode_rgb565_le(im, self.WIDTH, self.HEIGHT))
+
+        blobs: list[bytes] = []
+        total_b = 2
+        for fr in frames:
+            b = _prep(fr)
+            if len(blobs) >= 2 and (total_b + 10 + len(b)) > max_payload_bytes:
+                break
+            blobs.append(b)
+            total_b += 10 + len(b)
+
         n = len(blobs)
         table_size = 2 + 10 * n
         payload = bytearray(table_size + sum(len(b) for b in blobs))
@@ -485,3 +508,26 @@ class AorusLcdPanel:
             save_nvram=save_nvram,
             progress_cb=progress_cb,
         )
+
+    def recover_panel(
+        self,
+        target_mode: int = 0,
+        progress_cb: Callable[[int, str], None] | None = None,
+    ) -> dict:
+        """Clear a stuck 'Loading' or wedged screen via power cycle + tiny 2-frame clear upload."""
+        if progress_cb:
+            progress_cb(10, "Перезапуск питания экранчика 5090...")
+        self.open_lcd(False)
+        time.sleep(0.8)
+        self.open_lcd(True)
+        time.sleep(0.8)
+
+        if progress_cb:
+            progress_cb(30, "Очистка зависшего буфера...")
+        blank = Image.new("RGB", (self.WIDTH, self.HEIGHT), (8, 12, 18))
+        self.upload_gif([blank, blank], delay_ms=255, quantize_colors=0, progress_cb=progress_cb)
+        time.sleep(0.3)
+        if target_mode != 5:
+            self.set_mode(target_mode)
+            time.sleep(0.2)
+        return self.probe()
