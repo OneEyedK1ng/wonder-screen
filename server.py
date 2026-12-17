@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.6-native"
+APP_VERSION = "3.7-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -103,6 +103,13 @@ def deep_merge(base: dict, patch: dict) -> dict:
 
 def _copy_cfg(d: dict) -> dict:
     return {k: (dict(v) if isinstance(v, dict) else v) for k, v in d.items()}
+
+
+def _parse_int(val, default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(val)))
+    except (TypeError, ValueError):
+        return default
 
 
 class WonderApp:
@@ -1006,11 +1013,15 @@ def make_handler(app: WonderApp):
             self.wfile.write(data)
 
         def _read_json(self) -> dict:
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            length = _parse_int(self.headers.get("Content-Length", "0"), 0, 0, 8_388_608)
             if length <= 0:
                 return {}
-            raw = self.rfile.read(length)
-            return json.loads(raw.decode("utf-8"))
+            try:
+                raw = self.rfile.read(length)
+                data = json.loads(raw.decode("utf-8"))
+                return data if isinstance(data, dict) else {}
+            except (ValueError, UnicodeDecodeError):
+                return {}
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -1048,7 +1059,7 @@ def make_handler(app: WonderApp):
                 q = qs.get("q", [""])[0]
                 kind = qs.get("kind", ["all"])[0]
                 cat = qs.get("cat", [""])[0]
-                page = int(qs.get("page", ["1"])[0] or "1")
+                page = _parse_int(qs.get("page", ["1"])[0], 1, 1, 500)
                 self._send_json(
                     wallpaper_fetcher.search_catalog_index(APP_DIR, query=q, kind=kind, category=cat, page=page)
                 )
@@ -1071,7 +1082,7 @@ def make_handler(app: WonderApp):
                 qs = urllib.parse.parse_qs(parsed.query)
                 q = qs.get("q", [""])[0]
                 cat = qs.get("cat", ["latest"])[0]
-                page = int(qs.get("page", ["1"])[0] or "1")
+                page = _parse_int(qs.get("page", ["1"])[0], 1, 1, 500)
                 try:
                     data = wallpaper_fetcher.search_live_catalog(query=q, category=cat, page=page)
                     self._send_json(data)
@@ -1085,7 +1096,7 @@ def make_handler(app: WonderApp):
                 cat = qs.get("cat", ["gen_anime"])[0]
                 sort = qs.get("sort", ["toplist"])[0]
                 wide = qs.get("wide", ["1"])[0] != "0"
-                page = int(qs.get("page", ["1"])[0] or "1")
+                page = _parse_int(qs.get("page", ["1"])[0], 1, 1, 500)
                 try:
                     data = wallpaper_fetcher.search_catalog(
                         query=q, category=cat, sort=sort, wide_only=wide, page=page
@@ -1252,7 +1263,7 @@ def make_handler(app: WonderApp):
             if path == "/api/wallpapers/fetch":
                 body = self._read_json()
                 cat = str(body.get("category", "cyberpunk"))
-                cnt = int(body.get("count", 4))
+                cnt = _parse_int(body.get("count", 4), 4, 1, 12)
                 job_id = app.start_wallhaven_fetch(cat, cnt, auto_play=True)
                 self._send_json({"job_id": job_id})
                 return
@@ -1270,7 +1281,13 @@ def make_handler(app: WonderApp):
                 return
 
             if path == "/api/aorus/recover":
-                job_id = app.library.create_job("Сброс RTX 5090 LCD", "Запуск восстановления...")
+                with app._aorus_state_lock:
+                    if app._aorus_push_busy and app._aorus_active_job_id:
+                        self._send_json({"job_id": app._aorus_active_job_id})
+                        return
+                    job_id = app.library.create_job("Сброс RTX 5090 LCD", "Запуск восстановления...")
+                    app._aorus_push_busy = True
+                    app._aorus_active_job_id = job_id
 
                 def _run_rec() -> None:
                     try:
@@ -1281,6 +1298,10 @@ def make_handler(app: WonderApp):
                         app.library.update_job(job_id, status="done", percent=100, message="Экранчик 5090 восстановлен!")
                     except Exception as exc:
                         app.library.update_job(job_id, status="error", message=str(exc))
+                    finally:
+                        with app._aorus_state_lock:
+                            app._aorus_push_busy = False
+                            app._aorus_active_job_id = None
 
                 threading.Thread(target=_run_rec, daemon=True).start()
                 self._send_json({"job_id": job_id})
@@ -1344,7 +1365,7 @@ def make_handler(app: WonderApp):
                 wh_id = str(body.get("wallhaven_id", ""))
                 source = str(body.get("source", ""))
                 moewalls_slug = str(body.get("moewalls_slug", ""))
-                fps = int(body.get("fps", 20 if moewalls_slug else 24))
+                fps = _parse_int(body.get("fps", 20 if moewalls_slug else 24), 20 if moewalls_slug else 24, 1, 60)
                 fit = str(body.get("fit", "cover"))
                 job_id = app.install_from_url(
                     url,
@@ -1360,7 +1381,7 @@ def make_handler(app: WonderApp):
                 return
 
             if path == "/api/upload":
-                length = int(self.headers.get("Content-Length", "0") or "0")
+                length = _parse_int(self.headers.get("Content-Length", "0"), 0, 0, 2_147_483_648)
                 if length <= 0:
                     self._send_json({"error": "Пустой файл"}, 400)
                     return
@@ -1380,7 +1401,7 @@ def make_handler(app: WonderApp):
                         remaining -= len(chunk)
 
                 cfg = app.get_cfg()
-                fps = int(qs.get("fps", [cfg.get("fps", 24)])[0])
+                fps = _parse_int(qs.get("fps", [cfg.get("fps", 24)])[0], int(cfg.get("fps", 24)), 1, 60)
                 fit = qs.get("fit", ["cover"])[0]
                 auto_play = qs.get("autoplay", ["1"])[0] != "0"
 
@@ -1412,6 +1433,8 @@ def make_handler(app: WonderApp):
                 cfg = app.get_cfg()
                 if cfg.get("active_id") == item_id:
                     app.set_active_item("live:aurora")
+                if (cfg.get("aorus") or {}).get("last_item_id") == item_id:
+                    app.update_cfg({"aorus": {"last_item_id": ""}})
                 ok = app.library.delete_item(item_id)
                 self._send_json({"ok": ok}, 200 if ok else 404)
                 return

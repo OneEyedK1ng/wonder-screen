@@ -101,8 +101,19 @@ class MediaLibrary:
         items.sort(key=lambda x: x.get("created_at", 0), reverse=True)
         return items
 
+    def _safe_item_dir(self, item_id: str) -> Path | None:
+        if not item_id or "/" in item_id or "\\" in item_id or item_id in (".", ".."):
+            return None
+        target = (self.lib_dir / item_id).resolve()
+        if target.parent != self.lib_dir.resolve():
+            return None
+        return target
+
     def get_item(self, item_id: str) -> dict | None:
-        meta_file = self.lib_dir / item_id / "meta.json"
+        item_dir = self._safe_item_dir(item_id)
+        if not item_dir:
+            return None
+        meta_file = item_dir / "meta.json"
         if not meta_file.exists():
             return None
         try:
@@ -111,18 +122,24 @@ class MediaLibrary:
             return None
 
     def get_frame_paths(self, item_id: str) -> list[Path]:
-        frames_dir = self.lib_dir / item_id / "frames"
+        item_dir = self._safe_item_dir(item_id)
+        if not item_dir:
+            return []
+        frames_dir = item_dir / "frames"
         if not frames_dir.exists():
             return []
         return sorted(frames_dir.glob("*.jpg"))
 
     def get_thumb_path(self, item_id: str) -> Path | None:
-        p = self.lib_dir / item_id / "thumb.jpg"
+        item_dir = self._safe_item_dir(item_id)
+        if not item_dir:
+            return None
+        p = item_dir / "thumb.jpg"
         return p if p.exists() else None
 
     def delete_item(self, item_id: str) -> bool:
-        target = self.lib_dir / item_id
-        if target.exists() and target.is_dir():
+        target = self._safe_item_dir(item_id)
+        if target and target.exists() and target.is_dir():
             shutil.rmtree(target, ignore_errors=True)
             return True
         return False

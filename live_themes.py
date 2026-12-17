@@ -47,7 +47,7 @@ _MATRIX_COLS = [
     (_RNG.uniform(0.0, 1.0), _RNG.uniform(0.25, 0.75), _RNG.randint(6, 16))
     for _ in range(72)
 ]
-_MATRIX_CHARS = "01アイウエオカキクケコサシスセソ789XYZ"
+_MATRIX_CHARS = "0123456789ABCDEFXYZ#$%@*+"
 _PULSE_GPU: deque[float] = deque([40.0] * 120, maxlen=120)
 _PULSE_CPU: deque[float] = deque([10.0] * 120, maxlen=120)
 _LAST_PULSE_T = 0.0
@@ -331,8 +331,8 @@ def _render_pulse(w: int, h: int, t: float, sensors: SensorSnapshot) -> Image.Im
     font = _font_cached(max(16, int(h * 0.045)))
     gt_now = _PULSE_GPU[-1]
     cl_now = _PULSE_CPU[-1]
-    draw.text((int(w * 0.03), int(h * 0.04)), f"GPU TEMP  {gt_now:.0f}°C", fill=(56, 189, 248), font=font)
-    draw.text((int(w * 0.30), int(h * 0.04)), f"CPU LOAD  {cl_now:.0f}%", fill=(167, 139, 250), font=font)
+    draw.text((int(w * 0.03), int(h * 0.84)), f"GPU TEMP  {gt_now:.0f}°C", fill=(56, 189, 248), font=font)
+    draw.text((int(w * 0.30), int(h * 0.84)), f"CPU LOAD  {cl_now:.0f}%", fill=(167, 139, 250), font=font)
     return img
 
 
