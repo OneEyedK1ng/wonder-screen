@@ -82,7 +82,7 @@ Double-click [`Start-WonderScreen.vbs`](Start-WonderScreen.vbs) to start `server
 
 ### USB Recovery Helper
 
-If the display stops responding after a Windows sleep/wake cycle or USB hiccup, run [`Reset-Screen-USB.bat`](Reset-Screen-USB.bat) (or choose **"Сброс USB экрана (админ)"** from the tray menu) to restart the `VID_87AD&PID_70DB` USB device via `pnputil` and reconnect automatically.
+If the display stops responding after a Windows sleep/wake cycle or USB hiccup, run [`Reset-Screen-USB.bat`](Reset-Screen-USB.bat) (or use the USB reset button in the top bar / system tray menu) to restart the `VID_87AD&PID_70DB` USB device via `pnputil` and reconnect automatically.
 
 ---
 
