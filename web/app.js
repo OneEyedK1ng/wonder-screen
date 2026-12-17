@@ -134,6 +134,16 @@ function syncSettingsUI(s) {
 
   const ds = s.daily_sync || {};
   if ($("daily-sync-enabled")) $("daily-sync-enabled").checked = ds.enabled !== false;
+
+  const rgb = s.rgb_sync || {};
+  const rgbMode = rgb.enabled === false ? "off" : rgb.mode || "wallpaper";
+  setSegActive("rgb-mode-segs", rgbMode);
+  if ($("rgb-brightness")) setSelectNumeric($("rgb-brightness"), rgb.brightness ?? 100);
+  if ($("rgb-color-picker") && document.activeElement !== $("rgb-color-picker")) {
+    $("rgb-color-picker").value = rgb.static_color || "#22d3ee";
+  }
+  if ($("rgb-use-openrgb")) $("rgb-use-openrgb").checked = rgb.use_openrgb !== false;
+  if ($("rgb-use-razer")) $("rgb-use-razer").checked = rgb.use_razer !== false;
 }
 
 async function pollStatus() {
@@ -214,6 +224,55 @@ async function pollStatus() {
     if ($("btn-aorus-power")) {
       $("btn-aorus-power").dataset.nextPower = aoSt.is_on ? "0" : "1";
       $("btn-aorus-power").textContent = aoSt.is_on ? "Выключить 5090" : "Включить 5090";
+    }
+
+    const rgb = st.rgb_sync || {};
+    const devs = rgb.devices || [];
+    if ($("rgb-swatch")) {
+      const pal = rgb.palette || [];
+      if (!rgb.enabled || rgb.mode === "off") {
+        $("rgb-swatch").style.background = "#18181b";
+        $("rgb-swatch").style.boxShadow = "none";
+      } else if (rgb.mode === "gradient" && pal.length >= 3) {
+        $("rgb-swatch").style.background = `linear-gradient(90deg, ${pal[0]}, ${pal[1]}, ${pal[2]})`;
+        $("rgb-swatch").style.boxShadow = `0 0 10px ${pal[1]}66`;
+      } else {
+        const col = rgb.live_color || "#22d3ee";
+        $("rgb-swatch").style.background = col;
+        $("rgb-swatch").style.boxShadow = `0 0 10px ${col}66`;
+      }
+    }
+    if ($("rgb-status-lbl")) {
+      const parts = [];
+      if (rgb.openrgb_connected) parts.push("OpenRGB OK");
+      if (rgb.razer_connected) parts.push("Chroma OK");
+      if (!parts.length) {
+        $("rgb-status-lbl").textContent = rgb.openrgb_installed
+          ? "OpenRGB SDK выкл — нажми «Запустить OpenRGB»"
+          : "Нет активных SDK (OpenRGB / Razer Chroma)";
+      } else {
+        $("rgb-status-lbl").textContent = `${parts.join(" • ")} • ${devs.length} устр.`;
+      }
+    }
+    if ($("btn-rgb-openrgb")) {
+      $("btn-rgb-openrgb").classList.toggle("hidden", !(rgb.openrgb_installed && !rgb.openrgb_connected));
+    }
+    if ($("rgb-devices")) {
+      const key = devs.map((d) => `${d.id}:${d.leds}`).join("|");
+      if ($("rgb-devices").dataset.key !== key) {
+        $("rgb-devices").dataset.key = key;
+        $("rgb-devices").innerHTML = devs.length
+          ? ""
+          : '<span class="muted">Устройства появятся после подключения OpenRGB / Razer Chroma</span>';
+        for (const d of devs) {
+          const ch = document.createElement("span");
+          ch.className = "rgb-chip";
+          const b = document.createElement("b");
+          b.textContent = d.type || "RGB";
+          ch.append(b, document.createTextNode(`${d.name} (${d.leds} LED)`));
+          $("rgb-devices").appendChild(ch);
+        }
+      }
     }
 
     const ds = (st.settings && st.settings.daily_sync) || {};
@@ -905,6 +964,63 @@ function wireEvents() {
         { brightness: Number($("aorus-brightness").value) },
         "Применяю яркость на 5090..."
       );
+    });
+  }
+
+  function sendRgbPatch(patch) {
+    apiJson("/api/rgb/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).then(pollStatus);
+  }
+  if ($("rgb-mode-segs")) {
+    $("rgb-mode-segs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg");
+      if (!btn) return;
+      const mode = btn.dataset.val;
+      setSegActive("rgb-mode-segs", mode);
+      sendRgbPatch({ enabled: mode !== "off", mode });
+    });
+  }
+  if ($("rgb-color-picker")) {
+    $("rgb-color-picker").addEventListener("input", () => {
+      setSegActive("rgb-mode-segs", "static");
+      sendRgbPatch({ enabled: true, mode: "static", static_color: $("rgb-color-picker").value });
+    });
+  }
+  if ($("rgb-brightness")) {
+    $("rgb-brightness").addEventListener("change", () => {
+      sendRgbPatch({ brightness: Number($("rgb-brightness").value) });
+    });
+  }
+  if ($("rgb-use-openrgb")) {
+    $("rgb-use-openrgb").addEventListener("change", () => {
+      sendRgbPatch({ use_openrgb: $("rgb-use-openrgb").checked });
+    });
+  }
+  if ($("rgb-use-razer")) {
+    $("rgb-use-razer").addEventListener("change", () => {
+      sendRgbPatch({ use_razer: $("rgb-use-razer").checked });
+    });
+  }
+  if ($("btn-rgb-probe")) {
+    $("btn-rgb-probe").addEventListener("click", () => {
+      apiJson("/api/rgb/probe", { method: "POST" }).then(pollStatus);
+    });
+  }
+  if ($("btn-rgb-openrgb")) {
+    $("btn-rgb-openrgb").addEventListener("click", async () => {
+      const btn = $("btn-rgb-openrgb");
+      btn.disabled = true;
+      btn.textContent = "Запуск OpenRGB...";
+      try {
+        await apiJson("/api/rgb/launch-openrgb", { method: "POST" });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Запустить OpenRGB";
+        pollStatus();
+      }
     });
   }
 

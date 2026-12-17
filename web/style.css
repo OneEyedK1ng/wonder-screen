@@ -1040,6 +1040,55 @@ select {
   cursor: pointer;
 }
 
+/* AMBIENT RGB SYNC */
+.rgb-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rgb-swatch {
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: #22d3ee;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.35);
+}
+
+input[type="color"] {
+  width: 34px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hi);
+  background: var(--elevated);
+  cursor: pointer;
+}
+
+.rgb-devices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rgb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hi);
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--sub);
+}
+
+.rgb-chip b {
+  color: var(--cyan);
+  font-weight: 700;
+}
+
 .progress-top {
   display: flex;
   justify-content: space-between;

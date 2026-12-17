@@ -467,6 +467,45 @@
               </label>
             </div>
           </div>
+
+          <!-- PC AMBIENT RGB SYNC -->
+          <div id="rgb-panel" class="panel panel-wide">
+            <div class="panel-head">
+              <h3>Подсветка ПК — Кулеры, ОЗУ, Мать (RGB Sync)</h3>
+              <div class="rgb-head-right">
+                <span id="rgb-swatch" class="rgb-swatch" title="Текущий цвет синхронизации"></span>
+                <span id="rgb-status-lbl" class="muted">Поиск контроллеров...</span>
+              </div>
+            </div>
+
+            <div class="panel-actions">
+              <div class="seg-group" id="rgb-mode-segs">
+                <button class="seg active" data-val="wallpaper">Под обои</button>
+                <button class="seg" data-val="gradient">Градиент</button>
+                <button class="seg" data-val="static">Свой цвет</button>
+                <button class="seg" data-val="off">Выкл</button>
+              </div>
+              <input id="rgb-color-picker" type="color" value="#22d3ee" title="Свой цвет подсветки" />
+              <select id="rgb-brightness" title="Яркость подсветки кулеров и ОЗУ">
+                <option value="100" selected>Яркость: 100%</option>
+                <option value="75">Яркость: 75%</option>
+                <option value="50">Яркость: 50%</option>
+                <option value="25">Яркость: 25%</option>
+              </select>
+              <label class="check-pill" title="Управлять кулерами, материнкой и ОЗУ через OpenRGB SDK (127.0.0.1:6742)">
+                <input id="rgb-use-openrgb" type="checkbox" checked />
+                OpenRGB (кулеры/мать/ОЗУ)
+              </label>
+              <label class="check-pill" title="Управлять периферией и совместимой подсветкой через Razer Chroma SDK">
+                <input id="rgb-use-razer" type="checkbox" checked />
+                Razer Chroma
+              </label>
+              <button id="btn-rgb-openrgb" class="tool-btn primary hidden">Запустить OpenRGB</button>
+              <button id="btn-rgb-probe" class="tool-btn">Обновить устройства</button>
+            </div>
+
+            <div id="rgb-devices" class="rgb-devices"></div>
+          </div>
         </div>
       </section>
     </div>

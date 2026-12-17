@@ -17,6 +17,8 @@ Designed as a clean, low-overhead alternative to bloated vendor utilities with n
   - [`sensors.py`](sensors.py) reads GPU temperature and utilization directly in-process via `nvml.dll` (`<1 ms`), intentionally avoiding power-draw and fan-speed NVML queries that can trigger `nvlddmkm.sys` DPC latency stutters on RTX 40/50 + X3D systems.
 - **Gigabyte AORUS RTX 5090 Master LCD Edge View (`320×170`, NVAPI I2C `0x61`)**
   - Pure-Python NVAPI I2C controller in [`aorus_lcd.py`](aorus_lcd.py) with RGB565 little-endian RLE compression, safe 4 KB sector erase, gamma/vibrance brightness boost, configurable GIF frame pacing, immediate auto-apply on settings change, and panel recovery.
+- **Ambient PC RGB Sync (Case Fans, RAM, Motherboard, GPU & Peripherals)**
+  - [`rgb_sync.py`](rgb_sync.py) extracts the live dominant color and 3-stop horizontal gradient from the active wallpaper at ~6 Hz and smoothly syncs system fans, RAM, motherboard, and peripherals via **OpenRGB SDK (`127.0.0.1:6742`)** and **Razer Chroma SDK (`localhost:54235`)**.
 - **12 Built-In 24 FPS Procedural Live Themes**
   - [`live_themes.py`](live_themes.py) renders smooth 20:9 AMOLED animations in real time, including GPU/CPU-reactive presets (`live:aurora`, `live:matrix`, `live:synthwave`, `live:warp`, `live:plasma`, `live:pulse`, `live:cyberrain`, `live:fire`, `live:ocean`, `live:radar`, `live:equalizer`, `live:nebula`).
 - **Media Library, Hardware HUD & Online Wallpapers**
@@ -108,6 +110,7 @@ wonder-screen/
 ├── winusb_lcd.py           # Direct WinUSB driver & panel profile detection (87AD:70DB)
 ├── usblcd_bridge.py        # Shared-memory IPC bridge to USBLCDNEW.exe & X3D core pinning
 ├── aorus_lcd.py            # NVAPI I2C controller for AORUS RTX 5090 Master LCD (0x61)
+├── rgb_sync.py             # Ambient PC RGB sync (OpenRGB SDK + Razer Chroma SDK)
 ├── sensors.py              # In-process nvml.dll GPU + psutil CPU/RAM telemetry poller
 ├── media_engine.py         # Media importer, frame cache & HUD overlay renderer
 ├── live_themes.py          # 12 real-time 24 FPS procedural AMOLED themes

@@ -28,6 +28,7 @@ import live_themes
 import wallpaper_fetcher
 from aorus_lcd import AorusLcdPanel
 from media_engine import MediaLibrary
+from rgb_sync import RgbSyncManager, launch_openrgb_server
 from sensors import SensorPoller
 from usblcd_bridge import (
     USBLCDNEW_EXE,
@@ -53,7 +54,7 @@ WEB_DIR = RESOURCE_DIR / "web"
 ICON_PATH = RESOURCE_DIR / "icon.ico"
 CONFIG_PATH = DATA_DIR / "config.json"
 PID_PATH = DATA_DIR / "wonderscreen.pid"
-APP_VERSION = "3.9-native"
+APP_VERSION = "4.0-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -101,6 +102,14 @@ DEFAULT_CONFIG = {
         "brightness": 1.65,
         "last_item_id": "",
     },
+    "rgb_sync": {
+        "enabled": True,
+        "mode": "wallpaper",
+        "brightness": 100,
+        "static_color": "#22d3ee",
+        "use_openrgb": True,
+        "use_razer": True,
+    },
 }
 
 
@@ -140,6 +149,8 @@ class WonderApp:
 
         self.lcd = UsbLcdBridge() if USBLCDNEW_EXE.exists() else WonderLCD()
         self.aorus = AorusLcdPanel()
+        self.rgb = RgbSyncManager()
+        self.rgb.configure(self.cfg.get("rgb_sync") or {})
         self._aorus_state_lock = threading.Lock()
         self._aorus_push_busy = False
         self._aorus_active_job_id: str | None = None
@@ -603,6 +614,7 @@ class WonderApp:
 
     def start(self) -> None:
         self.sensors.start()
+        self.rgb.start()
         self._stop.clear()
         self._player_thread = threading.Thread(target=self._playback_loop, name="PlaybackLoop", daemon=True)
         self._player_thread.start()
@@ -859,6 +871,7 @@ class WonderApp:
 
     def stop(self) -> None:
         self._stop.set()
+        self.rgb.stop()
         self.sensors.stop()
         with self.usb_lock:
             self.lcd.close()
@@ -1024,6 +1037,8 @@ class WonderApp:
                 try:
                     if is_live:
                         pil_img = live_themes.render_live_image(active_id, cfg["width"], cfg["height"], t0, snap)
+                        if self.rgb.wants_frame():
+                            self.rgb.feed_image(pil_img)
                         usb_bytes, prev_bytes = self.library.render_pil_with_preview(
                             pil_img, cfg["width"], cfg["height"], cfg["rotation"], cfg["quality"], cfg["overlay"], snap,
                             need_preview=need_prev,
@@ -1031,11 +1046,15 @@ class WonderApp:
                     elif motion_on:
                         base_pil = self._get_static_pil(active_id, frames[0], cfg["width"], cfg["height"])
                         moved_pil = _apply_live_motion(base_pil, t0)
+                        if self.rgb.wants_frame():
+                            self.rgb.feed_image(moved_pil)
                         usb_bytes, prev_bytes = self.library.render_pil_with_preview(
                             moved_pil, cfg["width"], cfg["height"], cfg["rotation"], cfg["quality"], cfg["overlay"], snap,
                             need_preview=need_prev,
                         )
                     elif is_static:
+                        if self.rgb.wants_frame():
+                            self.rgb.feed_jpeg(frames[0])
                         ov = cfg["overlay"]
                         ov_key = (
                             bool(ov.get("enabled", True)),
@@ -1065,6 +1084,8 @@ class WonderApp:
                     else:
                         raw = frames[self._frame_idx % len(frames)]
                         self._frame_idx = (self._frame_idx + 1) % len(frames)
+                        if self.rgb.wants_frame():
+                            self.rgb.feed_jpeg(raw)
                         usb_bytes, prev_bytes = self.library.render_frame_with_preview(
                             raw, cfg["width"], cfg["height"], cfg["rotation"], cfg["quality"], cfg["overlay"], snap,
                             need_preview=need_prev,
@@ -1190,6 +1211,7 @@ def make_handler(app: WonderApp):
                         "index_total": app._index_total,
                         "autostart": app.get_autostart_status(),
                         "aorus": app.aorus_status_dict(),
+                        "rgb_sync": app.rgb.status(),
                         "sensors": app.sensors.get().to_dict(),
                         "settings": cfg,
                     }
@@ -1444,6 +1466,29 @@ def make_handler(app: WonderApp):
 
             if path == "/api/aorus/probe":
                 self._send_json(app.aorus.probe())
+                return
+
+            if path == "/api/rgb/probe":
+                self._send_json({"ok": True, "rgb_sync": app.rgb.probe()})
+                return
+
+            if path == "/api/rgb/launch-openrgb":
+                launched = launch_openrgb_server()
+                self._send_json({"ok": launched, "rgb_sync": app.rgb.probe()})
+                return
+
+            if path == "/api/rgb/control":
+                body = self._read_json()
+                patch = {}
+                for k in ("enabled", "mode", "brightness", "static_color", "use_openrgb", "use_razer"):
+                    if k in body:
+                        patch[k] = body[k]
+                if patch:
+                    if "brightness" in patch:
+                        patch["brightness"] = _parse_int(patch["brightness"], 100, 10, 100)
+                    app.update_cfg({"rgb_sync": patch})
+                    app.rgb.configure(patch)
+                self._send_json({"ok": True, "rgb_sync": app.rgb.status()})
                 return
 
             if path == "/api/aorus/recover":
