@@ -59,7 +59,7 @@ WEB_DIR = RESOURCE_DIR / "web"
 ICON_PATH = RESOURCE_DIR / "icon.ico"
 CONFIG_PATH = DATA_DIR / "config.json"
 PID_PATH = DATA_DIR / "wonderscreen.pid"
-APP_VERSION = "4.2-native"
+APP_VERSION = "4.3-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -254,6 +254,7 @@ class WonderApp:
         self._frame_idx = 0
         self._static_pil_cache = None
         self._last_switch_time = time.time()
+        self.rgb.snap_next()
         return True
 
     def next_item(self, persist: bool = True) -> str:

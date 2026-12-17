@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import colorsys
 import ctypes
+import http.client
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -983,13 +985,18 @@ class OpenRgbClient:
 
 
 class RazerChromaClient:
-    """Razer Chroma SDK REST client (http://localhost:54235/razer/chromasdk)."""
+    """Razer Chroma SDK REST client with persistent HTTP keep-alive."""
 
     INIT_URL = "http://localhost:54235/razer/chromasdk"
     DEVICES = ("chromalink", "headset", "keyboard", "mouse", "mousepad", "keypad")
 
     def __init__(self) -> None:
         self._uri: str | None = None
+        self._host: str = "127.0.0.1"
+        self._host_hdr: str = "localhost:54235"
+        self._port: int = 54235
+        self._base_path: str = ""
+        self._conn: http.client.HTTPConnection | None = None
         self._last_hb = 0.0
         self.connected = False
 
@@ -998,7 +1005,7 @@ class RazerChromaClient:
         return (int(rgb[2]) << 16) | (int(rgb[1]) << 8) | int(rgb[0])
 
     @staticmethod
-    def _http(url: str, method: str, data: dict | None = None, timeout: float = 0.8) -> dict:
+    def _http_oneshot(url: str, method: str, data: dict | None = None, timeout: float = 0.8) -> dict:
         body = json.dumps(data).encode("utf-8") if data is not None else None
         req = urllib.request.Request(url, data=body, method=method)
         if body is not None:
@@ -1007,10 +1014,48 @@ class RazerChromaClient:
             raw = resp.read().decode("utf-8", errors="ignore")
             return json.loads(raw) if raw else {}
 
-    def close(self) -> None:
-        if self._uri:
+    def _close_conn(self) -> None:
+        if self._conn is not None:
             try:
-                self._http(self._uri, "DELETE", timeout=0.4)
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    def _req(self, sub_path: str, method: str, data: dict | None = None, timeout: float = 0.35) -> dict:
+        body = json.dumps(data).encode("utf-8") if data is not None else None
+        headers = {"Host": self._host_hdr, "Connection": "keep-alive"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        full_path = f"{self._base_path}{sub_path}"
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                if self._conn is None:
+                    self._conn = http.client.HTTPConnection(self._host, self._port, timeout=timeout)
+                else:
+                    self._conn.timeout = timeout
+                self._conn.request(method, full_path, body=body, headers=headers)
+                resp = self._conn.getresponse()
+                raw = resp.read().decode("utf-8", errors="ignore")
+                if resp.status >= 400:
+                    raise RuntimeError(f"HTTP {resp.status}")
+                return json.loads(raw) if raw else {}
+            except Exception as exc:
+                last_exc = exc
+                self._close_conn()
+                if attempt == 0:
+                    continue
+        if last_exc is not None:
+            raise last_exc
+        return {}
+
+    def close(self) -> None:
+        uri = self._uri
+        self._close_conn()
+        if uri:
+            try:
+                self._http_oneshot(uri, "DELETE", timeout=0.35)
             except Exception:
                 pass
         self._uri = None
@@ -1027,23 +1072,32 @@ class RazerChromaClient:
                 "device_supported": list(self.DEVICES),
                 "category": "application",
             }
-            res = self._http(self.INIT_URL, "POST", payload, timeout=1.0)
+            res = self._http_oneshot(self.INIT_URL, "POST", payload, timeout=1.0)
             uri = res.get("uri")
             if uri and str(uri).startswith("http"):
+                parsed = urllib.parse.urlparse(str(uri).rstrip("/"))
+                orig_host = parsed.hostname or "localhost"
+                self._port = int(parsed.port or 54235)
+                self._host = "127.0.0.1" if orig_host.lower() == "localhost" else orig_host
+                self._host_hdr = f"{orig_host}:{self._port}"
+                self._base_path = parsed.path.rstrip("/")
                 self._uri = str(uri).rstrip("/")
+                self._close_conn()
+                self._conn = http.client.HTTPConnection(self._host, self._port, timeout=0.35)
                 self._last_hb = time.monotonic()
                 self.connected = True
                 return True
         except Exception:
             pass
+        self._close_conn()
         self._uri = None
         self.connected = False
         return False
 
     def heartbeat(self) -> None:
-        if self.connected and self._uri and (time.monotonic() - self._last_hb) >= 4.5:
+        if self.connected and self._uri and (time.monotonic() - self._last_hb) >= 4.0:
             try:
-                self._http(f"{self._uri}/heartbeat", "PUT", timeout=0.4)
+                self._req("/heartbeat", "PUT", timeout=0.35)
                 self._last_hb = time.monotonic()
             except Exception:
                 self.close()
@@ -1062,9 +1116,9 @@ class RazerChromaClient:
                     mid01 = clamp_rgb(((c0[0] + c1[0]) * 0.5, (c0[1] + c1[1]) * 0.5, (c0[2] + c1[2]) * 0.5))
                     mid12 = clamp_rgb(((c1[0] + c2[0]) * 0.5, (c1[1] + c2[1]) * 0.5, (c1[2] + c2[2]) * 0.5))
                     arr5 = [self._rgb_to_bgr(c) for c in (c0, mid01, c1, mid12, c2)]
-                    self._http(f"{self._uri}/{dev}", "PUT", {"effect": "CHROMA_CUSTOM", "param": arr5}, timeout=0.4)
+                    self._req(f"/{dev}", "PUT", {"effect": "CHROMA_CUSTOM", "param": arr5}, timeout=0.35)
                 else:
-                    self._http(f"{self._uri}/{dev}", "PUT", static_body, timeout=0.4)
+                    self._req(f"/{dev}", "PUT", static_body, timeout=0.35)
             self._last_hb = time.monotonic()
             return True
         except Exception:
@@ -1073,13 +1127,18 @@ class RazerChromaClient:
 
 
 class RgbSyncManager:
-    """Thread-safe ambient RGB sync driving OpenRGB + Razer Chroma at ~6 Hz."""
+    """Thread-safe ambient RGB sync driving OpenRGB (~16 Hz instant snap) + async Razer Chroma."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
+
+        self._rz_lock = threading.Lock()
+        self._rz_wake = threading.Event()
+        self._rz_pending: tuple[tuple[int, int, int], list[tuple[int, int, int]], bool] | None = None
+        self._rz_thread: threading.Thread | None = None
 
         self.enabled = True
         self.mode = "wallpaper"  # wallpaper | gradient | static | off
@@ -1094,6 +1153,8 @@ class RgbSyncManager:
         self._cur_stops: list[list[float]] = [[34.0, 211.0, 238.0], [56.0, 189.0, 248.0], [167.0, 139.0, 250.0]]
         self._last_feed_t = 0.0
         self._dirty = True
+        self._bypass_feed_throttle = False
+        self._snap_pending = False
         self._last_probe_t = 0.0
         self._last_sent_accent: tuple[int, int, int] | None = None
         self._last_sent_stops: list[tuple[int, int, int]] | None = None
@@ -1114,6 +1175,14 @@ class RgbSyncManager:
     def wants_frame(self) -> bool:
         return self.enabled and self.mode in ("wallpaper", "gradient")
 
+    def snap_next(self) -> None:
+        """Force immediate RGB snap on the very next extracted wallpaper frame."""
+        with self._lock:
+            self._bypass_feed_throttle = True
+            self._last_feed_t = 0.0
+            self._dirty = True
+        self._wake.set()
+
     def configure(self, cfg: dict) -> None:
         with self._lock:
             if "enabled" in cfg:
@@ -1122,13 +1191,19 @@ class RgbSyncManager:
                 m = str(cfg["mode"])
                 if m in ("wallpaper", "gradient", "static", "off"):
                     self.mode = m
+                    if m in ("wallpaper", "gradient"):
+                        self._bypass_feed_throttle = True
+                        self._snap_pending = True
+                        self._last_feed_t = 0.0
             if "brightness" in cfg:
                 try:
                     self.brightness = max(10, min(100, int(cfg["brightness"])))
+                    self._snap_pending = True
                 except (TypeError, ValueError):
                     pass
             if "static_color" in cfg:
                 self.static_color = str(cfg["static_color"] or "#22d3ee")
+                self._snap_pending = True
             if "use_openrgb" in cfg:
                 self.use_openrgb = bool(cfg["use_openrgb"])
             if "use_razer" in cfg:
@@ -1140,7 +1215,8 @@ class RgbSyncManager:
         if not self.wants_frame():
             return
         now = time.monotonic()
-        if now - self._last_feed_t < 0.16:
+        bypass = self._bypass_feed_throttle
+        if not bypass and (now - self._last_feed_t < 0.06):
             return
         self._last_feed_t = now
         try:
@@ -1148,7 +1224,11 @@ class RgbSyncManager:
             with self._lock:
                 self._target_accent = accent
                 self._target_stops = stops
+                if bypass or self._bypass_feed_throttle:
+                    self._bypass_feed_throttle = False
+                    self._snap_pending = True
                 self._dirty = True
+            self._wake.set()
         except Exception:
             pass
 
@@ -1156,7 +1236,8 @@ class RgbSyncManager:
         if not jpg_bytes or not self.wants_frame():
             return
         now = time.monotonic()
-        if now - self._last_feed_t < 0.20:
+        bypass = self._bypass_feed_throttle
+        if not bypass and (now - self._last_feed_t < 0.08):
             return
         self._last_feed_t = now
         try:
@@ -1166,7 +1247,11 @@ class RgbSyncManager:
             with self._lock:
                 self._target_accent = accent
                 self._target_stops = stops
+                if bypass or self._bypass_feed_throttle:
+                    self._bypass_feed_throttle = False
+                    self._snap_pending = True
                 self._dirty = True
+            self._wake.set()
         except Exception:
             pass
 
@@ -1184,6 +1269,7 @@ class RgbSyncManager:
             self._razer.close()
         with self._lock:
             self._dirty = True
+            self._snap_pending = True
             self._last_sent_t = 0.0
         self._wake.set()
         return self.status()
@@ -1194,12 +1280,34 @@ class RgbSyncManager:
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="RgbSyncLoop", daemon=True)
         self._thread.start()
+        if not (self._rz_thread and self._rz_thread.is_alive()):
+            self._rz_thread = threading.Thread(target=self._razer_loop, name="RazerDispatch", daemon=True)
+            self._rz_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+        self._rz_wake.set()
         self._openrgb.close()
         self._razer.close()
+
+    def _razer_loop(self) -> None:
+        set_current_thread_below_normal()
+        while not self._stop.is_set():
+            self._rz_wake.wait(4.0)
+            self._rz_wake.clear()
+            if self._stop.is_set():
+                break
+            item = None
+            with self._rz_lock:
+                item = self._rz_pending
+                self._rz_pending = None
+            if item is not None:
+                acc, stops, is_grad = item
+                if self._razer.connected:
+                    self._razer.apply_palette(acc, stops, is_grad)
+            else:
+                self._razer.heartbeat()
 
     def _loop(self) -> None:
         set_current_thread_below_normal()
@@ -1208,7 +1316,7 @@ class RgbSyncManager:
                 self._tick()
             except Exception:
                 pass
-            self._wake.wait(0.16)
+            self._wake.wait(0.06)
             self._wake.clear()
 
     def _tick(self) -> None:
@@ -1222,8 +1330,12 @@ class RgbSyncManager:
             use_rz = self.use_razer
             t_acc = static_rgb if mode == "static" else self._target_accent
             t_stops = [static_rgb, static_rgb, static_rgb] if mode == "static" else list(self._target_stops)
+            snap_now = self._snap_pending
+            self._snap_pending = False
 
         if not active:
+            with self._rz_lock:
+                self._rz_pending = None
             if self._razer.connected:
                 self._razer.close()
             if self._openrgb.connected:
@@ -1246,9 +1358,7 @@ class RgbSyncManager:
             elif not use_rz and self._razer.connected:
                 self._razer.close()
 
-        self._razer.heartbeat()
-
-        alpha = 0.65 if mode == "static" else 0.32
+        alpha = 1.0 if (mode == "static" or snap_now) else 0.55
         for k in range(3):
             self._cur_accent[k] += (t_acc[k] - self._cur_accent[k]) * alpha
             for s in range(3):
@@ -1260,7 +1370,7 @@ class RgbSyncManager:
             for st in self._cur_stops
         ]
 
-        changed = self._dirty or self._last_sent_accent is None
+        changed = self._dirty or snap_now or self._last_sent_accent is None
         if not changed and self._last_sent_accent is not None:
             d_acc = max(abs(out_acc[i] - self._last_sent_accent[i]) for i in range(3))
             d_stop = 0
@@ -1281,8 +1391,10 @@ class RgbSyncManager:
             if self._openrgb.apply_palette(out_acc, out_stops, is_grad):
                 sent_any = True
         if use_rz and self._razer.connected:
-            if self._razer.apply_palette(out_acc, out_stops, is_grad):
-                sent_any = True
+            with self._rz_lock:
+                self._rz_pending = (out_acc, out_stops, is_grad)
+            self._rz_wake.set()
+            sent_any = True
 
         self._last_sent_accent = out_acc
         self._last_sent_stops = out_stops
