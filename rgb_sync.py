@@ -79,20 +79,38 @@ def hex_to_rgb(text: str, default: tuple[int, int, int] = (34, 211, 238)) -> tup
 
 
 def _normalize_vivid(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
-    """Boost luminance/saturation in HSV so dark wallpapers still light physical LEDs vividly."""
+    """Boost luminance/saturation for colorful wallpapers while keeping whites and pastels clean."""
     r, g, b = (rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
     h, s, v = colorsys.rgb_to_hsv(r, g, b)
-    if s >= 0.12:
+    if s >= 0.22:
         v = max(v, 0.96)
-        s = min(1.0, max(s * 1.30, 0.65))
+        s = min(1.0, max(s * 1.25, 0.55))
+    elif s >= 0.12:
+        v = max(v, 0.95)
+        s = min(s * 1.05, 0.26)
     else:
-        v = max(v, 0.92)
+        return (245, 248, 255)
     nr, ng, nb = colorsys.hsv_to_rgb(h, s, v)
     return clamp_rgb((nr * 255.0, ng * 255.0, nb * 255.0))
 
 
+def _calibrate_dram_rgb(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Compensate Kingston Fury DDR5 warm-yellow diode white balance without dimming vivid colors."""
+    mx = max(rgb)
+    mn = min(rgb)
+    s = (mx - mn) / max(1, mx)
+    neutral = max(0.0, 1.0 - s * 1.35)
+    return clamp_rgb(
+        (
+            rgb[0] * (1.0 - 0.28 * neutral),
+            rgb[1] * (1.0 - 0.18 * neutral),
+            float(rgb[2]),
+        )
+    )
+
+
 def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
-    """Pick vivid accent color from HxWx3 uint8 array while ignoring black AMOLED pixels."""
+    """Pick vivid accent color or crisp neutral white from HxWx3 uint8 array."""
     flat = arr_rgb.reshape(-1, 3).astype(np.float32)
     if flat.size == 0:
         return (34, 211, 238)
@@ -100,6 +118,9 @@ def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
     mn = flat.min(axis=1)
     sat = (mx - mn) / np.maximum(mx, 1.0)
     lum = mx / 255.0
+
+    white_frac = float(((mx >= 175.0) & (sat < 0.16)).mean())
+    vivid_frac = float(((mx >= 40.0) & (sat >= 0.35)).mean())
 
     # Ignore near-black background pixels common on AMOLED themes
     mask = mx >= 28.0
@@ -113,6 +134,11 @@ def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
     f = flat[mask]
     s = sat[mask]
     l = lum[mask]
+    if (white_frac >= 0.35 and vivid_frac < 0.28) or (
+        float(np.median(s)) < 0.18 and float(np.mean(l)) >= 0.68 and vivid_frac < 0.28
+    ):
+        return (245, 248, 255)
+
     scores = (s ** 1.65) * np.sqrt(l) + 0.08 * l
     top_k = max(4, min(48, len(scores) // 5))
     top_idx = np.argpartition(scores, -top_k)[-top_k:]
@@ -623,6 +649,8 @@ class OpenRgbClient:
         self._proto = self.PROTO_VER
         self.connected = False
         self.controllers: list[dict] = []
+        self._last_dram_t = 0.0
+        self._last_dram_rgb: tuple[int, int, int] | None = None
 
     def close(self) -> None:
         if self._sock is not None:
@@ -633,6 +661,8 @@ class OpenRgbClient:
             self._sock = None
         self.connected = False
         self.controllers = []
+        self._last_dram_t = 0.0
+        self._last_dram_rgb = None
 
     def _send(self, dev_idx: int, pkt_id: int, payload: bytes = b"") -> None:
         assert self._sock is not None
@@ -943,27 +973,55 @@ class OpenRgbClient:
             self.close()
             return False
 
+    @staticmethod
+    def _is_dram_ctrl(c: dict) -> bool:
+        nm = (c.get("name") or "").lower()
+        return c.get("type") == "ОЗУ" or ("dram" in nm) or ("fury" in nm)
+
+    def needs_dram_catchup(self, accent: tuple[int, int, int]) -> bool:
+        if not self.connected or not any(self._is_dram_ctrl(c) for c in self.controllers):
+            return False
+        if (time.monotonic() - self._last_dram_t) < 0.22:
+            return False
+        return self._last_dram_rgb != _calibrate_dram_rgb(accent)
+
     def apply_palette(
-        self, accent: tuple[int, int, int], stops: list[tuple[int, int, int]], gradient: bool
+        self,
+        accent: tuple[int, int, int],
+        stops: list[tuple[int, int, int]],
+        gradient: bool,
+        force_dram: bool = False,
     ) -> bool:
         if not self.connected or self._sock is None:
             return False
         if not self._drain_async():
             self.close()
             return False
+        now = time.monotonic()
+        dram_min_iv = 0.12 if force_dram else 0.22
+        dram_due = (now - self._last_dram_t) >= dram_min_iv
+        dram_sent = False
+        cal_dram_acc = _calibrate_dram_rgb(accent)
+        cal_dram_stops = [_calibrate_dram_rgb(st) for st in stops]
         try:
             for c in self.controllers:
                 n = c["leds"]
                 if n <= 0:
                     continue
+                is_dram = self._is_dram_ctrl(c)
+                if is_dram and not dram_due and self._last_dram_rgb is not None:
+                    continue
+                dev_acc = cal_dram_acc if is_dram else accent
+                dev_stops = cal_dram_stops if is_dram else stops
+
                 buf = bytearray(6 + n * 4)
                 struct.pack_into("<IH", buf, 0, 6 + n * 4, n)
-                if not gradient or n == 1 or len(stops) < 3:
-                    r, g, b = accent
+                if not gradient or n == 1 or len(dev_stops) < 3:
+                    r, g, b = dev_acc
                     pixel = bytes((r, g, b, 0))
                     buf[6:] = pixel * n
                 else:
-                    c0, c1, c2 = stops[0], stops[1], stops[2]
+                    c0, c1, c2 = dev_stops[0], dev_stops[1], dev_stops[2]
                     off = 6
                     for i in range(n):
                         t = i / max(1, n - 1)
@@ -978,6 +1036,11 @@ class OpenRgbClient:
                         buf[off + 2] = max(0, min(255, int(round(a[2] + (b_c[2] - a[2]) * u))))
                         off += 4
                 self._send(c["idx"], self.PKT_UPDATE_LEDS, bytes(buf))
+                if is_dram:
+                    dram_sent = True
+            if dram_sent:
+                self._last_dram_t = now
+                self._last_dram_rgb = cal_dram_acc
             return True
         except Exception:
             self.close()
@@ -1382,13 +1445,15 @@ class RgbSyncManager:
                 )
             changed = (max(d_acc, d_stop) >= 3) or ((now - self._last_sent_t) >= 4.0)
 
+        is_grad = mode == "gradient"
         if not changed:
+            if use_orgb and self._openrgb.connected and self._openrgb.needs_dram_catchup(out_acc):
+                self._openrgb.apply_palette(out_acc, out_stops, is_grad, force_dram=False)
             return
 
-        is_grad = mode == "gradient"
         sent_any = False
         if use_orgb and self._openrgb.connected:
-            if self._openrgb.apply_palette(out_acc, out_stops, is_grad):
+            if self._openrgb.apply_palette(out_acc, out_stops, is_grad, force_dram=(snap_now or mode == "static")):
                 sent_any = True
         if use_rz and self._razer.connected:
             with self._rz_lock:
