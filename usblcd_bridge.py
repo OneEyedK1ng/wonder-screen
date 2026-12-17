@@ -83,6 +83,63 @@ MAGIC = b"\x12\x34\x56\x78"
 CREATE_NO_WINDOW = 0x08000000
 
 
+def is_trcc_running() -> bool:
+    try:
+        for p in psutil.process_iter(["name"]):
+            name = (p.info.get("name") or "").lower()
+            if name == "trcc.exe":
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def stop_trcc(elevate: bool = False) -> bool:
+    """Stop TRCC.exe and its child LCD processes; optionally elevate via UAC if TRCC ran as Admin."""
+    targets = {"trcc.exe", "usblcd.exe", "usblcdnew.exe"}
+    for p in psutil.process_iter(["name"]):
+        try:
+            if (p.info.get("name") or "").lower() in targets:
+                p.kill()
+        except Exception:
+            pass
+
+    if is_trcc_running():
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "TRCC.exe", "/T"],
+                capture_output=True,
+                timeout=3,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except Exception:
+            pass
+
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        if not is_trcc_running():
+            return True
+        time.sleep(0.1)
+
+    if elevate and is_trcc_running():
+        rc = ctypes.windll.shell32.ShellExecuteW(
+            None,
+            "runas",
+            "cmd.exe",
+            "/c taskkill /F /IM TRCC.exe /IM USBLCD.exe /IM USBLCDNEW.exe",
+            None,
+            0,
+        )
+        if int(rc) > 32:
+            deadline = time.time() + 4.5
+            while time.time() < deadline:
+                if not is_trcc_running():
+                    return True
+                time.sleep(0.15)
+
+    return not is_trcc_running()
+
+
 class UsbLcdBridge:
     """Drives 87AD:70DB through Thermalright's native USBLCDNEW.exe helper."""
 
@@ -96,14 +153,7 @@ class UsbLcdBridge:
 
     @staticmethod
     def is_trcc_running() -> bool:
-        try:
-            for p in psutil.process_iter(["name"]):
-                name = (p.info.get("name") or "").lower()
-                if name == "trcc.exe":
-                    return True
-        except Exception:
-            pass
-        return False
+        return is_trcc_running()
 
     @property
     def connected(self) -> bool:
@@ -113,8 +163,8 @@ class UsbLcdBridge:
         self.close()
         if not self._exe_path.exists():
             raise DeviceNotFoundError(f"Не найден {self._exe_path}")
-        if self.is_trcc_running():
-            raise DeviceBusyError("Экран занят TRCC — закрой TRCC в трее, иначе экран будет мигать")
+        if self.is_trcc_running() and not stop_trcc(elevate=False):
+            raise DeviceBusyError("Экран занят TRCC (запущен от администратора) — нажми «Забрать экран у TRCC»")
 
         # Kill any orphaned USBLCDNEW left behind
         try:
@@ -188,9 +238,9 @@ class UsbLcdBridge:
         now = time.monotonic()
         if now - self._last_trcc_check > 30.0:
             self._last_trcc_check = now
-            if self.is_trcc_running():
+            if self.is_trcc_running() and not stop_trcc(elevate=False):
                 self.close()
-                raise DeviceBusyError("Экран занят TRCC — закрой TRCC в трее, иначе экран будет мигать")
+                raise DeviceBusyError("Экран занят TRCC (запущен от администратора) — нажми «Забрать экран у TRCC»")
         if not self.connected or self._shm is None:
             raise DeviceError("USBLCDNEW.exe не запущен")
         if not jpeg_bytes:

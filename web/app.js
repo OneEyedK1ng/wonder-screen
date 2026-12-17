@@ -179,6 +179,23 @@ async function pollStatus() {
 
     const aoSt = st.aorus || {};
     const aoUploading = !!aoSt.uploading;
+    const au = st.autostart || {};
+    const repBtn = $("btn-replace-trcc");
+    if (repBtn && repBtn.dataset.busy !== "1") {
+      if (au.wonderscreen_enabled && !au.trcc_enabled) {
+        repBtn.classList.add("active-mode");
+        repBtn.textContent = "Автозапуск: WonderScreen (TRCC выкл)";
+        repBtn.dataset.replaced = "1";
+      } else if (au.wonderscreen_enabled && au.trcc_enabled) {
+        repBtn.classList.remove("active-mode");
+        repBtn.textContent = "Отключить автозапуск TRCC";
+        repBtn.dataset.replaced = "0";
+      } else {
+        repBtn.classList.remove("active-mode");
+        repBtn.textContent = "Заменить автозапуск TRCC";
+        repBtn.dataset.replaced = "0";
+      }
+    }
     if ($("btn-send-5090")) $("btn-send-5090").classList.toggle("hidden", !aoSt.connected);
     if ($("aorus-status-lbl")) {
       $("aorus-status-lbl").textContent = aoSt.connected
@@ -742,6 +759,34 @@ function wireEvents() {
   $("btn-panel-reconnect").addEventListener("click", () => {
     apiJson("/api/reconnect", { method: "POST" }).then(pollStatus);
   });
+  if ($("btn-takeover-trcc")) {
+    $("btn-takeover-trcc").addEventListener("click", async () => {
+      const btn = $("btn-takeover-trcc");
+      btn.disabled = true;
+      try {
+        await apiJson("/api/trcc/takeover", { method: "POST" });
+        setTimeout(pollStatus, 1500);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+  if ($("btn-replace-trcc")) {
+    $("btn-replace-trcc").addEventListener("click", async () => {
+      const btn = $("btn-replace-trcc");
+      const restore = btn.dataset.replaced === "1";
+      btn.dataset.busy = "1";
+      btn.disabled = true;
+      btn.textContent = restore ? "Возвращаю TRCC..." : "Заменяю TRCC...";
+      try {
+        await apiJson(restore ? "/api/autostart/restore-trcc" : "/api/autostart/replace-trcc", { method: "POST" });
+      } finally {
+        btn.dataset.busy = "0";
+        btn.disabled = false;
+        await pollStatus();
+      }
+    });
+  }
 
   async function pushTo5090() {
     aorusLocalBusy = true;

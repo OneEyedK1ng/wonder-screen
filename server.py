@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+import winreg
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,8 +32,10 @@ from sensors import SensorPoller
 from usblcd_bridge import (
     USBLCDNEW_EXE,
     UsbLcdBridge,
+    is_trcc_running,
     pin_process_background,
     set_current_thread_below_normal,
+    stop_trcc,
 )
 from winusb_lcd import DeviceBusyError, DeviceNotFoundError, WonderLCD
 
@@ -40,7 +43,7 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.7-native"
+APP_VERSION = "3.8-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -155,6 +158,8 @@ class WonderApp:
         self._daily_sync_note = ""
         self._window_visible = True
         self._index_total = len(wallpaper_fetcher.load_catalog_index(APP_DIR).get("items", []))
+        self._autostart_cache: tuple[float, dict] | None = None
+        self._autostart_lock = threading.Lock()
 
         self._stop = threading.Event()
         self._reconnect_req = threading.Event()
@@ -451,6 +456,136 @@ class WonderApp:
 
         threading.Thread(target=_delayed_reconnect, daemon=True).start()
         return int(rc) > 32
+
+    _RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    _RUN_VALUE_NAME = "WonderScreen"
+    _TRCC_TASK_NAME = r"\TRCCAppStartup"
+
+    def _query_autostart_uncached(self) -> dict:
+        ws_enabled = False
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self._RUN_KEY_PATH, 0, winreg.KEY_READ) as k:
+                val, _ = winreg.QueryValueEx(k, self._RUN_VALUE_NAME)
+                ws_enabled = "start-wonderscreen.vbs" in str(val).lower() or "server.py" in str(val).lower()
+        except OSError:
+            ws_enabled = False
+
+        trcc_exists = False
+        trcc_enabled = False
+        try:
+            res = subprocess.run(
+                ["schtasks", "/Query", "/TN", self._TRCC_TASK_NAME, "/XML"],
+                capture_output=True,
+                timeout=3,
+                creationflags=0x08000000,
+            )
+            if res.returncode == 0:
+                trcc_exists = True
+                xml_txt = (res.stdout or b"").decode("utf-16", errors="ignore")
+                if not xml_txt or "<Task" not in xml_txt:
+                    xml_txt = (res.stdout or b"").decode("utf-8", errors="ignore")
+                trcc_enabled = "<enabled>false</enabled>" not in xml_txt.lower()
+        except Exception:
+            pass
+
+        return {
+            "wonderscreen_enabled": ws_enabled,
+            "trcc_task_exists": trcc_exists,
+            "trcc_enabled": trcc_enabled,
+            "trcc_running": is_trcc_running(),
+        }
+
+    def get_autostart_status(self, force: bool = False) -> dict:
+        now = time.monotonic()
+        with self._autostart_lock:
+            if not force and self._autostart_cache and (now - self._autostart_cache[0]) < 5.0:
+                return dict(self._autostart_cache[1])
+        info = self._query_autostart_uncached()
+        with self._autostart_lock:
+            self._autostart_cache = (now, info)
+        return dict(info)
+
+    def set_wonderscreen_autostart(self, enabled: bool) -> bool:
+        try:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self._RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as k:
+                if enabled:
+                    cmd = f'wscript.exe "{APP_DIR / "Start-WonderScreen.vbs"}" --minimized'
+                    winreg.SetValueEx(k, self._RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
+                else:
+                    try:
+                        winreg.DeleteValue(k, self._RUN_VALUE_NAME)
+                    except FileNotFoundError:
+                        pass
+            with self._autostart_lock:
+                self._autostart_cache = None
+            return True
+        except Exception:
+            return False
+
+    def replace_trcc_autostart(self, elevate: bool = True) -> dict:
+        self.set_wonderscreen_autostart(True)
+        cur = self._query_autostart_uncached()
+
+        if cur["trcc_enabled"]:
+            try:
+                subprocess.run(
+                    ["schtasks", "/Change", "/TN", self._TRCC_TASK_NAME, "/DISABLE"],
+                    capture_output=True,
+                    timeout=3,
+                    creationflags=0x08000000,
+                )
+            except Exception:
+                pass
+
+        stop_trcc(elevate=False)
+        cur = self._query_autostart_uncached()
+
+        if elevate and (cur["trcc_enabled"] or cur["trcc_running"]):
+            cmds = []
+            if cur["trcc_enabled"]:
+                cmds.append(f'schtasks /Change /TN "{self._TRCC_TASK_NAME}" /DISABLE')
+            if cur["trcc_running"]:
+                cmds.append("taskkill /F /IM TRCC.exe /IM USBLCD.exe /IM USBLCDNEW.exe")
+            if cmds:
+                rc = ctypes.windll.shell32.ShellExecuteW(
+                    None, "runas", "cmd.exe", "/c " + " & ".join(cmds), None, 0
+                )
+                if int(rc) > 32:
+                    deadline = time.time() + 4.5
+                    while time.time() < deadline:
+                        cur = self._query_autostart_uncached()
+                        if not cur["trcc_enabled"] and not cur["trcc_running"]:
+                            break
+                        time.sleep(0.2)
+
+        self.request_reconnect()
+        return self.get_autostart_status(force=True)
+
+    def restore_trcc_autostart(self, elevate: bool = True) -> dict:
+        self.set_wonderscreen_autostart(False)
+        cur = self._query_autostart_uncached()
+        if cur["trcc_task_exists"] and not cur["trcc_enabled"]:
+            try:
+                res = subprocess.run(
+                    ["schtasks", "/Change", "/TN", self._TRCC_TASK_NAME, "/ENABLE"],
+                    capture_output=True,
+                    timeout=3,
+                    creationflags=0x08000000,
+                )
+                rc_ok = res.returncode == 0
+            except Exception:
+                rc_ok = False
+            if not rc_ok and elevate:
+                rc = ctypes.windll.shell32.ShellExecuteW(
+                    None, "runas", "schtasks.exe", f'/Change /TN "{self._TRCC_TASK_NAME}" /ENABLE', None, 0
+                )
+                if int(rc) > 32:
+                    deadline = time.time() + 4.0
+                    while time.time() < deadline:
+                        if self._query_autostart_uncached()["trcc_enabled"]:
+                            break
+                        time.sleep(0.2)
+        return self.get_autostart_status(force=True)
 
     def start(self) -> None:
         self.sensors.start()
@@ -1039,6 +1174,7 @@ def make_handler(app: WonderApp):
                         "daily_sync_running": app._daily_sync_running,
                         "daily_sync_note": app._daily_sync_note,
                         "index_total": app._index_total,
+                        "autostart": app.get_autostart_status(),
                         "aorus": app.aorus_status_dict(),
                         "sensors": app.sensors.get().to_dict(),
                         "settings": cfg,
@@ -1241,6 +1377,22 @@ def make_handler(app: WonderApp):
             if path == "/api/usb-reset":
                 ok = app.usb_hardware_reset()
                 self._send_json({"ok": ok})
+                return
+
+            if path == "/api/trcc/takeover":
+                ok = stop_trcc(elevate=True)
+                app.request_reconnect()
+                self._send_json({"ok": ok, "trcc_running": is_trcc_running()})
+                return
+
+            if path == "/api/autostart/replace-trcc":
+                res = app.replace_trcc_autostart(elevate=True)
+                self._send_json({"ok": True, "autostart": res})
+                return
+
+            if path == "/api/autostart/restore-trcc":
+                res = app.restore_trcc_autostart(elevate=True)
+                self._send_json({"ok": True, "autostart": res})
                 return
 
             if path == "/api/next":
@@ -1698,6 +1850,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--no-tray", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--minimized", action="store_true")
     parser.add_argument("--sync-only", action="store_true")
     args = parser.parse_args()
 
@@ -1755,12 +1908,15 @@ def main() -> None:
             import webview
 
             start_tray_detached(app, server)
+            if args.minimized:
+                app._window_visible = False
             window = webview.create_window(
                 "WonderScreen",
                 url,
                 width=1180,
                 height=800,
                 min_size=(920, 620),
+                hidden=bool(args.minimized),
                 background_color="#09090b",
             )
             app._window = window

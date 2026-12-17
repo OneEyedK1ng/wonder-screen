@@ -122,7 +122,8 @@
       </header>
 
       <div id="busy-banner" class="banner hidden">
-        Экран занят официальным TRCC — закрой TRCC в трее (ПКМ → Exit), WonderScreen подхватит сам.
+        <span>Экран занят TRCC (запущен с правами администратора) — WonderScreen может закрыть его и перехватить экран автоматически.</span>
+        <button id="btn-takeover-trcc" class="tool-btn primary">Забрать экран у TRCC</button>
       </div>
 
       <!-- VIEW 1: SCREEN STUDIO -->
@@ -426,6 +427,7 @@
             <div class="panel-actions">
               <button id="btn-panel-reconnect" class="tool-btn">Переподключить</button>
               <button id="btn-panel-reset" class="tool-btn reset-btn">Перезагрузить экран (USB-сброс)</button>
+              <button id="btn-replace-trcc" class="tool-btn" title="Отключить автозапуск TRCC и поставить WonderScreen в автозагрузку Windows (в трей)">Заменить автозапуск TRCC</button>
               <label class="check-pill">
                 <input id="set-live-motion" type="checkbox" checked />
                 Оживить фото

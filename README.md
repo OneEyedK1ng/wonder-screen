@@ -50,7 +50,7 @@ Panel geometry is auto-detected from the USB handshake (`resolve_panel_profile` 
 - **Hardware:** Thermalright Vision USB LCD/AMOLED display (`VID 0x87AD`, `PID 0x70DB`); optional Gigabyte AORUS RTX 5090 Master LCD (`0x61`)
 - **Optional:** `ffmpeg` on `PATH` (or `C:\Program Files\TRCCCAP\ffmpeg.exe`) for importing video files (`MP4`, `WebM`, `MOV`, `MKV`, `AVI`, `GIF`, `M4V`)
 
-> **Note:** Close `TRCC.exe` before running WonderScreen so both applications do not compete for the same USB display endpoint.
+> **Note:** WonderScreen automatically stops `TRCC.exe` when connecting (with a one-click elevated takeover prompt if TRCC was started as Administrator) and provides a one-click option in Settings to replace TRCC's logon task (`\TRCCAppStartup`) with WonderScreen silent tray startup (`--minimized`). Keep `C:\Program Files\TRCCCAP` installed so `USBLCDNEW.exe` and `ffmpeg.exe` remain available.
 
 ---
 
@@ -78,6 +78,7 @@ Double-click [`Start-WonderScreen.vbs`](Start-WonderScreen.vbs) to start `server
 | `--port <PORT>` | Override local HTTP server port (default: `8742`) |
 | `--no-tray` | Run without system tray icon |
 | `--no-browser` | Run headless backend + tray without opening the desktop window |
+| `--minimized` | Start silently minimized in the system tray |
 | `--sync-only` | Trigger daily wallpaper sync and exit |
 
 ### USB Recovery Helper
