@@ -139,6 +139,7 @@ function syncSettingsUI(s) {
   const rgbMode = rgb.enabled === false ? "off" : rgb.mode || "wallpaper";
   setSegActive("rgb-mode-segs", rgbMode);
   if ($("rgb-brightness")) setSelectNumeric($("rgb-brightness"), rgb.brightness ?? 100);
+  if ($("rgb-dram-profile")) $("rgb-dram-profile").value = rgb.dram_profile || "normal";
   if ($("rgb-color-picker") && document.activeElement !== $("rgb-color-picker")) {
     $("rgb-color-picker").value = rgb.static_color || "#22d3ee";
   }
@@ -999,6 +1000,11 @@ function wireEvents() {
   if ($("rgb-brightness")) {
     $("rgb-brightness").addEventListener("change", () => {
       sendRgbPatch({ brightness: Number($("rgb-brightness").value) });
+    });
+  }
+  if ($("rgb-dram-profile")) {
+    $("rgb-dram-profile").addEventListener("change", () => {
+      sendRgbPatch({ dram_profile: $("rgb-dram-profile").value });
     });
   }
   if ($("rgb-use-openrgb")) {

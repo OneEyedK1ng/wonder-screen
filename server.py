@@ -59,7 +59,7 @@ WEB_DIR = RESOURCE_DIR / "web"
 ICON_PATH = RESOURCE_DIR / "icon.ico"
 CONFIG_PATH = DATA_DIR / "config.json"
 PID_PATH = DATA_DIR / "wonderscreen.pid"
-APP_VERSION = "4.5-native"
+APP_VERSION = "4.6-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -112,6 +112,7 @@ DEFAULT_CONFIG = {
         "mode": "wallpaper",
         "brightness": 100,
         "static_color": "#22d3ee",
+        "dram_profile": "normal",
         "use_openrgb": True,
         "use_razer": True,
     },
@@ -1508,7 +1509,7 @@ def make_handler(app: WonderApp):
             if path == "/api/rgb/control":
                 body = self._read_json()
                 patch = {}
-                for k in ("enabled", "mode", "brightness", "static_color", "use_openrgb", "use_razer"):
+                for k in ("enabled", "mode", "brightness", "static_color", "dram_profile", "use_openrgb", "use_razer"):
                     if k in body:
                         patch[k] = body[k]
                 if patch:

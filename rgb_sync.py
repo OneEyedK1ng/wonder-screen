@@ -89,26 +89,28 @@ def _normalize_vivid(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
         v = max(v, 0.95)
         s = min(s * 1.05, 0.26)
     else:
-        return (245, 248, 255)
+        return (255, 255, 255)
     nr, ng, nb = colorsys.hsv_to_rgb(h, s, v)
     return clamp_rgb((nr * 255.0, ng * 255.0, nb * 255.0))
 
 
-def _calibrate_dram_rgb(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
-    """Compensate Kingston Fury DDR5 stronger R/G diodes across the full gamut."""
-    orig_mx = max(rgb)
-    if orig_mx <= 0:
-        return (0, 0, 0)
-    r1 = rgb[0] * 0.52
-    g1 = rgb[1] * 0.68
-    b1 = float(rgb[2])
-    new_mx = max(r1, g1, b1)
-    if 0.0 < new_mx < orig_mx:
-        gain = min(orig_mx / new_mx, 1.85)
-        r1 *= gain
-        g1 *= gain
-        b1 *= gain
-    return clamp_rgb((r1, g1, b1))
+def _calibrate_dram_rgb(rgb: tuple[int, int, int], profile: str = "normal") -> tuple[int, int, int]:
+    """Optional color correction for DRAM controllers (normal | cool | bgr)."""
+    if profile == "bgr":
+        return (rgb[2], rgb[1], rgb[0])
+    if profile == "cool":
+        mx = max(rgb)
+        mn = min(rgb)
+        s = (mx - mn) / max(1, mx)
+        neutral = max(0.0, 1.0 - s * 1.6)
+        return clamp_rgb(
+            (
+                rgb[0] * (1.0 - 0.25 * neutral),
+                rgb[1] * (1.0 - 0.15 * neutral),
+                float(rgb[2]),
+            )
+        )
+    return rgb
 
 
 def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
@@ -136,10 +138,10 @@ def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
     f = flat[mask]
     s = sat[mask]
     l = lum[mask]
-    if (white_frac >= 0.35 and vivid_frac < 0.28) or (
-        float(np.median(s)) < 0.18 and float(np.mean(l)) >= 0.68 and vivid_frac < 0.28
+    if (white_frac >= 0.45 and vivid_frac < 0.08) or (
+        float(np.median(s)) < 0.14 and float(np.mean(l)) >= 0.72 and vivid_frac < 0.08
     ):
-        return (245, 248, 255)
+        return (255, 255, 255)
 
     scores = (s ** 1.65) * np.sqrt(l) + 0.08 * l
     top_k = max(4, min(48, len(scores) // 5))
@@ -981,12 +983,12 @@ class OpenRgbClient:
         nm = (c.get("name") or "").lower()
         return c.get("type") == "ОЗУ" or ("dram" in nm) or ("fury" in nm)
 
-    def needs_dram_catchup(self, accent: tuple[int, int, int]) -> bool:
+    def needs_dram_catchup(self, accent: tuple[int, int, int], dram_profile: str = "normal") -> bool:
         if not self.connected or not any(self._is_dram_ctrl(c) for c in self.controllers):
             return False
         if (time.monotonic() - self._last_dram_t) < 0.75:
             return False
-        cal = _calibrate_dram_rgb(accent)
+        cal = _calibrate_dram_rgb(accent, dram_profile)
         if self._last_dram_rgb is None:
             return True
         return max(abs(cal[i] - self._last_dram_rgb[i]) for i in range(3)) >= 6
@@ -997,6 +999,7 @@ class OpenRgbClient:
         stops: list[tuple[int, int, int]],
         gradient: bool,
         force_dram: bool = False,
+        dram_profile: str = "normal",
     ) -> bool:
         if not self.connected or self._sock is None:
             return False
@@ -1007,8 +1010,8 @@ class OpenRgbClient:
         dram_min_iv = 0.45 if force_dram else 0.75
         dram_due = (now - self._last_dram_t) >= dram_min_iv
         dram_sent = False
-        cal_dram_acc = _calibrate_dram_rgb(accent)
-        cal_dram_stops = [_calibrate_dram_rgb(st) for st in stops]
+        cal_dram_acc = _calibrate_dram_rgb(accent, dram_profile)
+        cal_dram_stops = [_calibrate_dram_rgb(st, dram_profile) for st in stops]
         dram_delta_ok = (
             self._last_dram_rgb is None
             or max(abs(cal_dram_acc[i] - self._last_dram_rgb[i]) for i in range(3)) >= 10
@@ -1220,13 +1223,15 @@ class RgbSyncManager:
         self.mode = "wallpaper"  # wallpaper | gradient | static | off
         self.brightness = 100
         self.static_color = "#22d3ee"
+        self.dram_profile = "normal"  # normal | cool | bgr
         self.use_openrgb = True
         self.use_razer = True
 
-        self._target_accent: tuple[int, int, int] = (34, 211, 238)
-        self._target_stops: list[tuple[int, int, int]] = [(34, 211, 238), (56, 189, 248), (167, 139, 250)]
-        self._cur_accent: list[float] = [34.0, 211.0, 238.0]
-        self._cur_stops: list[list[float]] = [[34.0, 211.0, 238.0], [56.0, 189.0, 248.0], [167.0, 139.0, 250.0]]
+        self._has_frame = False
+        self._target_accent: tuple[int, int, int] = (255, 255, 255)
+        self._target_stops: list[tuple[int, int, int]] = [(255, 255, 255), (255, 255, 255), (255, 255, 255)]
+        self._cur_accent: list[float] = [255.0, 255.0, 255.0]
+        self._cur_stops: list[list[float]] = [[255.0, 255.0, 255.0], [255.0, 255.0, 255.0], [255.0, 255.0, 255.0]]
         self._last_feed_t = 0.0
         self._dirty = True
         self._bypass_feed_throttle = False
@@ -1280,6 +1285,11 @@ class RgbSyncManager:
             if "static_color" in cfg:
                 self.static_color = str(cfg["static_color"] or "#22d3ee")
                 self._snap_pending = True
+            if "dram_profile" in cfg:
+                dp = str(cfg["dram_profile"] or "normal")
+                if dp in ("normal", "cool", "bgr"):
+                    self.dram_profile = dp
+                    self._snap_pending = True
             if "use_openrgb" in cfg:
                 self.use_openrgb = bool(cfg["use_openrgb"])
             if "use_razer" in cfg:
@@ -1300,6 +1310,9 @@ class RgbSyncManager:
             with self._lock:
                 self._target_accent = accent
                 self._target_stops = stops
+                if not self._has_frame:
+                    self._has_frame = True
+                    self._snap_pending = True
                 if bypass or self._bypass_feed_throttle:
                     self._bypass_feed_throttle = False
                     self._snap_pending = True
@@ -1323,6 +1336,9 @@ class RgbSyncManager:
             with self._lock:
                 self._target_accent = accent
                 self._target_stops = stops
+                if not self._has_frame:
+                    self._has_frame = True
+                    self._snap_pending = True
                 if bypass or self._bypass_feed_throttle:
                     self._bypass_feed_throttle = False
                     self._snap_pending = True
@@ -1402,8 +1418,10 @@ class RgbSyncManager:
             mode = self.mode
             bright = self.brightness
             static_rgb = hex_to_rgb(self.static_color)
+            dram_profile = self.dram_profile
             use_orgb = self.use_openrgb
             use_rz = self.use_razer
+            has_frame = self._has_frame
             t_acc = static_rgb if mode == "static" else self._target_accent
             t_stops = [static_rgb, static_rgb, static_rgb] if mode == "static" else list(self._target_stops)
             snap_now = self._snap_pending
@@ -1434,6 +1452,9 @@ class RgbSyncManager:
             elif not use_rz and self._razer.connected:
                 self._razer.close()
 
+        if mode in ("wallpaper", "gradient") and not has_frame:
+            return
+
         alpha = 1.0 if (mode == "static" or snap_now) else 0.55
         for k in range(3):
             self._cur_accent[k] += (t_acc[k] - self._cur_accent[k]) * alpha
@@ -1460,13 +1481,15 @@ class RgbSyncManager:
 
         is_grad = mode == "gradient"
         if not changed:
-            if use_orgb and self._openrgb.connected and self._openrgb.needs_dram_catchup(out_acc):
-                self._openrgb.apply_palette(out_acc, out_stops, is_grad, force_dram=False)
+            if use_orgb and self._openrgb.connected and self._openrgb.needs_dram_catchup(out_acc, dram_profile=dram_profile):
+                self._openrgb.apply_palette(out_acc, out_stops, is_grad, force_dram=False, dram_profile=dram_profile)
             return
 
         sent_any = False
         if use_orgb and self._openrgb.connected:
-            if self._openrgb.apply_palette(out_acc, out_stops, is_grad, force_dram=(snap_now or mode == "static")):
+            if self._openrgb.apply_palette(
+                out_acc, out_stops, is_grad, force_dram=(snap_now or mode == "static"), dram_profile=dram_profile
+            ):
                 sent_any = True
         if use_rz and self._razer.connected:
             with self._rz_lock:
@@ -1509,6 +1532,7 @@ class RgbSyncManager:
                 "mode": self.mode,
                 "brightness": self.brightness,
                 "static_color": self.static_color,
+                "dram_profile": self.dram_profile,
                 "use_openrgb": self.use_openrgb,
                 "use_razer": self.use_razer,
                 "live_color": rgb_to_hex(acc),
