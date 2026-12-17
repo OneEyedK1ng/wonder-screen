@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import colorsys
+import ctypes
 import json
 import os
 import shutil
@@ -16,6 +19,11 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+try:
+    import psutil
+except Exception:
+    psutil = None  # type: ignore[assignment]
 
 from usblcd_bridge import pin_process_background, set_current_thread_below_normal
 
@@ -68,6 +76,19 @@ def hex_to_rgb(text: str, default: tuple[int, int, int] = (34, 211, 238)) -> tup
     return default
 
 
+def _normalize_vivid(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Boost luminance/saturation in HSV so dark wallpapers still light physical LEDs vividly."""
+    r, g, b = (rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
+    h, s, v = colorsys.rgb_to_hsv(r, g, b)
+    if s >= 0.12:
+        v = max(v, 0.96)
+        s = min(1.0, max(s * 1.30, 0.65))
+    else:
+        v = max(v, 0.92)
+    nr, ng, nb = colorsys.hsv_to_rgb(h, s, v)
+    return clamp_rgb((nr * 255.0, ng * 255.0, nb * 255.0))
+
+
 def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
     """Pick vivid accent color from HxWx3 uint8 array while ignoring black AMOLED pixels."""
     flat = arr_rgb.reshape(-1, 3).astype(np.float32)
@@ -84,8 +105,8 @@ def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
         best = int(np.argmax(mx))
         r, g, b = flat[best]
         if mx[best] < 8.0:
-            return (18, 28, 46)
-        return clamp_rgb((r, g, b))
+            return (34, 211, 238)
+        return _normalize_vivid(clamp_rgb((r, g, b)))
 
     f = flat[mask]
     s = sat[mask]
@@ -95,7 +116,7 @@ def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
     top_idx = np.argpartition(scores, -top_k)[-top_k:]
     w = scores[top_idx] + 1e-4
     avg = (f[top_idx] * w[:, None]).sum(axis=0) / w.sum()
-    return clamp_rgb((float(avg[0]), float(avg[1]), float(avg[2])))
+    return _normalize_vivid(clamp_rgb((float(avg[0]), float(avg[1]), float(avg[2]))))
 
 
 def extract_wallpaper_palette(
@@ -109,6 +130,102 @@ def extract_wallpaper_palette(
     center = _dominant_from_pixels(arr[:, 12:24, :])
     right = _dominant_from_pixels(arr[:, 24:, :])
     return accent, [left, center, right]
+
+
+def is_openrgb_running() -> bool:
+    if psutil is not None:
+        try:
+            for p in psutil.process_iter(["name"]):
+                if (p.info.get("name") or "").lower() == "openrgb.exe":
+                    return True
+            return False
+        except Exception:
+            pass
+    try:
+        res = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq OpenRGB.exe", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        return "openrgb.exe" in (res.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def get_service_state(name: str) -> str:
+    try:
+        res = subprocess.run(
+            ["sc", "query", name],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        out = (res.stdout or "") + "\n" + (res.stderr or "")
+        if res.returncode == 1060 or "1060" in out:
+            return "missing"
+        low = out.lower()
+        if "running" in low or ": 4" in low:
+            return "running"
+        return "stopped"
+    except Exception:
+        return "missing"
+
+
+def get_msi_conflict() -> list[str]:
+    conflicts: list[str] = []
+    if psutil is not None:
+        try:
+            for p in psutil.process_iter(["name"]):
+                nm = (p.info.get("name") or "")
+                if nm.lower() == "ledkeeper2.exe":
+                    conflicts.append(nm)
+                    break
+        except Exception:
+            pass
+    for svc in ("Mystic_Light_Service", "LightKeeperService"):
+        if get_service_state(svc) == "running":
+            conflicts.append(svc)
+    return conflicts
+
+
+def is_msi_installed() -> bool:
+    if Path(r"C:\Program Files (x86)\MSI\MSI Center\Mystic Light\LEDKeeper2.exe").exists():
+        return True
+    return (
+        get_service_state("Mystic_Light_Service") != "missing"
+        or get_service_state("LightKeeperService") != "missing"
+    )
+
+
+def _run_elevated_ps(ps_script: str) -> bool:
+    encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+    args = f"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {encoded}"
+    rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", args, None, 0)
+    return int(rc) > 32
+
+
+def stop_msi_mystic_elevated() -> bool:
+    ps = (
+        "Stop-Service Mystic_Light_Service, LightKeeperService -Force -ErrorAction SilentlyContinue; "
+        "Set-Service Mystic_Light_Service -StartupType Manual -ErrorAction SilentlyContinue; "
+        "Set-Service LightKeeperService -StartupType Manual -ErrorAction SilentlyContinue; "
+        "Stop-Process -Name LEDKeeper2 -Force -ErrorAction SilentlyContinue; "
+        "if (Get-Service OpenRGB -ErrorAction SilentlyContinue) { "
+        "Restart-Service OpenRGB -Force -ErrorAction SilentlyContinue }"
+    )
+    return _run_elevated_ps(ps)
+
+
+def restore_msi_mystic_elevated() -> bool:
+    ps = (
+        "Set-Service Mystic_Light_Service -StartupType Automatic -ErrorAction SilentlyContinue; "
+        "Set-Service LightKeeperService -StartupType Automatic -ErrorAction SilentlyContinue; "
+        "Start-Service LightKeeperService, Mystic_Light_Service -ErrorAction SilentlyContinue"
+    )
+    return _run_elevated_ps(ps)
 
 
 def find_openrgb_exe() -> Path | None:
@@ -126,7 +243,43 @@ def find_openrgb_exe() -> Path | None:
     return None
 
 
+def _wait_openrgb_port(timeout_sec: float = 4.0) -> bool:
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(0.25)
+        try:
+            s.connect(("127.0.0.1", 6742))
+            s.close()
+            return True
+        except Exception:
+            try:
+                s.close()
+            except Exception:
+                pass
+            time.sleep(0.25)
+    return False
+
+
 def launch_openrgb_server() -> bool:
+    if is_openrgb_running():
+        return _wait_openrgb_port(4.0)
+
+    if get_service_state("OpenRGB") == "stopped":
+        try:
+            subprocess.run(
+                ["sc", "start", "OpenRGB"],
+                capture_output=True,
+                timeout=3.0,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            if _wait_openrgb_port(4.0):
+                return True
+        except Exception:
+            pass
+        if is_openrgb_running():
+            return _wait_openrgb_port(4.0)
+
     exe = find_openrgb_exe()
     if not exe:
         return False
@@ -137,20 +290,7 @@ def launch_openrgb_server() -> bool:
             creationflags=CREATE_NO_WINDOW,
         )
         pin_process_background(proc.pid, below_normal=True)
-        deadline = time.time() + 6.0
-        while time.time() < deadline:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(0.25)
-            try:
-                s.connect(("127.0.0.1", 6742))
-                s.close()
-                return True
-            except Exception:
-                try:
-                    s.close()
-                except Exception:
-                    pass
-                time.sleep(0.25)
+        _wait_openrgb_port(6.0)
         return True
     except Exception:
         return False
@@ -197,9 +337,11 @@ class OpenRgbClient:
     PKT_REQ_DATA = 1
     PKT_REQ_PROTO = 40
     PKT_SET_CLIENT = 50
+    PKT_DEVICE_LIST_UPDATED = 100
     PKT_RESIZE_ZONE = 1000
     PKT_UPDATE_LEDS = 1050
     PKT_SET_CUSTOM = 1100
+    PKT_UPDATE_MODE = 1101
     PROTO_VER = 3
 
     def __init__(self) -> None:
@@ -241,6 +383,80 @@ class OpenRgbClient:
         payload = self._recv_exact(data_len) if data_len else b""
         return dev_idx, pkt_id, payload
 
+    def _recv_pkt_expect(self, expected_pid: int) -> tuple[int, int, bytes]:
+        for _ in range(16):
+            dev_idx, pkt_id, payload = self._recv_pkt()
+            if pkt_id == self.PKT_DEVICE_LIST_UPDATED:
+                continue
+            if pkt_id == expected_pid:
+                return dev_idx, pkt_id, payload
+        raise TimeoutError(f"Expected OpenRGB packet {expected_pid}")
+
+    def _drain_async(self) -> bool:
+        """Drain unsolicited async server packets; return False if list changed and reconnect is needed."""
+        if self._sock is None:
+            return False
+        list_updated = False
+        try:
+            self._sock.settimeout(0.0)
+            while True:
+                try:
+                    hdr = self._sock.recv(16, socket.MSG_PEEK)
+                except (BlockingIOError, TimeoutError):
+                    break
+                if not hdr:
+                    return False
+                if len(hdr) < 16:
+                    break
+                magic, _dev_idx, pkt_id, data_len = struct.unpack("<4sIII", hdr)
+                if magic != b"ORGB":
+                    return False
+                self._sock.settimeout(0.8)
+                _ = self._recv_exact(16 + data_len)
+                if pkt_id == self.PKT_DEVICE_LIST_UPDATED:
+                    list_updated = True
+                self._sock.settimeout(0.0)
+        except (BlockingIOError, TimeoutError):
+            pass
+        except Exception:
+            return False
+        finally:
+            if self._sock is not None:
+                try:
+                    self._sock.settimeout(0.8)
+                except Exception:
+                    pass
+        return not list_updated
+
+    @staticmethod
+    def _pack_mode_update(mode_idx: int, m: dict, proto: int) -> bytes:
+        name_b = (m["name"] or "").encode("utf-8", errors="ignore") + b"\x00"
+        br = int(m["brightness"])
+        if (int(m["flags"]) & 0x100) and br == 0 and int(m["brightness_max"]) > 0:
+            br = int(m["brightness_max"])
+        body = bytearray()
+        body.extend(struct.pack("<iH", int(mode_idx), len(name_b)))
+        body.extend(name_b)
+        body.extend(
+            struct.pack(
+                "<iIIII",
+                int(m["value"]),
+                int(m["flags"]),
+                int(m["speed_min"]),
+                int(m["speed_max"]),
+                0,  # placeholder removed below
+            )[:-4]
+        )
+        if proto >= 3:
+            body.extend(struct.pack("<II", int(m["brightness_min"]), int(m["brightness_max"])))
+        body.extend(struct.pack("<III", int(m["colors_min"]), int(m["colors_max"]), int(m["speed"])))
+        if proto >= 3:
+            body.extend(struct.pack("<I", br))
+        body.extend(struct.pack("<IIH", int(m["direction"]), int(m["color_mode"]), len(m["colors"])))
+        for c in m["colors"]:
+            body.extend(struct.pack("<I", int(c)))
+        return struct.pack("<I", 4 + len(body)) + bytes(body)
+
     def _parse_controller(self, idx: int, payload: bytes, proto: int) -> dict | None:
         try:
             r = _ByteReader(payload)
@@ -255,18 +471,43 @@ class OpenRgbClient:
             _loc = r.str_u16()
 
             num_modes = r.u16()
-            _active_mode = r.i32()
-            for _ in range(num_modes):
-                _m_name = r.str_u16()
-                r.skip(16)  # value, flags, speed_min, speed_max
-                if proto >= 3:
-                    r.skip(8)  # brightness_min, brightness_max
-                r.skip(12)  # colors_min, colors_max, speed
-                if proto >= 3:
-                    r.skip(4)  # brightness
-                r.skip(8)  # direction, color_mode
+            active_mode = r.i32()
+            modes: list[dict] = []
+            for mi in range(num_modes):
+                m_name = r.str_u16()
+                m_value = r.i32()
+                m_flags = r.u32()
+                speed_min = r.u32()
+                speed_max = r.u32()
+                brightness_min = r.u32() if proto >= 3 else 0
+                brightness_max = r.u32() if proto >= 3 else 0
+                colors_min = r.u32()
+                colors_max = r.u32()
+                speed = r.u32()
+                brightness = r.u32() if proto >= 3 else 0
+                direction = r.u32()
+                color_mode = r.u32()
                 m_colors = r.u16()
-                r.skip(m_colors * 4)
+                colors = [r.u32() for _ in range(m_colors)]
+                modes.append(
+                    {
+                        "idx": mi,
+                        "name": m_name,
+                        "value": m_value,
+                        "flags": m_flags,
+                        "speed_min": speed_min,
+                        "speed_max": speed_max,
+                        "brightness_min": brightness_min,
+                        "brightness_max": brightness_max,
+                        "colors_min": colors_min,
+                        "colors_max": colors_max,
+                        "speed": speed,
+                        "brightness": brightness,
+                        "direction": direction,
+                        "color_mode": color_mode,
+                        "colors": colors,
+                    }
+                )
 
             num_zones = r.u16()
             zone_leds_sum = 0
@@ -293,6 +534,8 @@ class OpenRgbClient:
                 "name": name,
                 "type": _DEV_TYPE_RU.get(dev_type, "RGB"),
                 "leds": int(num_leds),
+                "active_mode": int(active_mode),
+                "modes": modes,
                 "zones": zones,
             }
         except Exception:
@@ -304,18 +547,19 @@ class OpenRgbClient:
         s.settimeout(0.8)
         try:
             s.connect((self.HOST, self.PORT))
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self._sock = s
             self._send(0, self.PKT_SET_CLIENT, b"WonderScreen\x00")
             try:
                 self._send(0, self.PKT_REQ_PROTO, struct.pack("<I", self.PROTO_VER))
-                _, pid, resp = self._recv_pkt()
+                _, pid, resp = self._recv_pkt_expect(self.PKT_REQ_PROTO)
                 if pid == self.PKT_REQ_PROTO and len(resp) >= 4:
                     self._proto = min(self.PROTO_VER, struct.unpack_from("<I", resp, 0)[0])
             except Exception:
                 self._proto = 0
 
             self._send(0, self.PKT_REQ_COUNT)
-            _, _, cnt_raw = self._recv_pkt()
+            _, _, cnt_raw = self._recv_pkt_expect(self.PKT_REQ_COUNT)
             count = struct.unpack_from("<I", cnt_raw, 0)[0] if len(cnt_raw) >= 4 else 0
 
             ctrls: list[dict] = []
@@ -325,36 +569,72 @@ class OpenRgbClient:
                 for pver in (self._proto, 0) if self._proto > 0 else (0,):
                     pl = struct.pack("<I", pver) if pver > 0 else b""
                     self._send(idx, self.PKT_REQ_DATA, pl)
-                    _, _, data_raw = self._recv_pkt()
+                    _, _, data_raw = self._recv_pkt_expect(self.PKT_REQ_DATA)
                     parsed = self._parse_controller(idx, data_raw, pver)
                     if parsed is not None:
                         used_proto = pver
                         break
                 if parsed:
-                    # Auto-size uninitialized Linear ARGB fan/strip headers (e.g. MSI JAF / JARGB 1-3)
+                    # Auto-size Linear ARGB fan/strip headers (e.g. MSI JAF / JARGB 1-3 -> up to 80 LEDs per port)
+                    is_msi = "msi" in (parsed.get("name") or "").lower()
                     resized = False
                     for z in parsed.get("zones", []):
-                        if z["type"] == 1 and z["count"] == 0 and z["max"] >= 12:
-                            target_sz = min(32, z["max"])
-                            try:
-                                self._send(idx, self.PKT_RESIZE_ZONE, struct.pack("<ii", z["idx"], target_sz))
-                                resized = True
-                            except Exception:
-                                pass
+                        if z["type"] == 1 and z["max"] >= 12:
+                            need_resize = (z["count"] == 0) or (is_msi and z["count"] < 64 and z["max"] >= 80)
+                            if need_resize:
+                                target_sz = min(80, z["max"])
+                                try:
+                                    self._send(idx, self.PKT_RESIZE_ZONE, struct.pack("<ii", z["idx"], target_sz))
+                                    resized = True
+                                except Exception:
+                                    pass
                     if resized:
                         pl = struct.pack("<I", used_proto) if used_proto > 0 else b""
                         self._send(idx, self.PKT_REQ_DATA, pl)
-                        _, _, data_raw = self._recv_pkt()
+                        _, _, data_raw = self._recv_pkt_expect(self.PKT_REQ_DATA)
                         parsed2 = self._parse_controller(idx, data_raw, used_proto)
                         if parsed2 is not None:
                             parsed = parsed2
+
+                    modes = parsed.pop("modes", [])
+                    active_mode = int(parsed.pop("active_mode", -1))
                     parsed.pop("zones", None)
                     if parsed["leds"] > 0:
                         try:
                             self._send(idx, self.PKT_SET_CUSTOM)
                         except Exception:
                             pass
-                        ctrls.append(parsed)
+                        direct_mode = next(
+                            (m for m in modes if (m.get("name") or "").strip().lower() == "direct"),
+                            None,
+                        )
+                        if direct_mode is None:
+                            direct_mode = next(
+                                (m for m in modes if (m.get("name") or "").strip().lower().startswith("direct")),
+                                None,
+                            )
+                        if direct_mode is not None:
+                            need_mode = (active_mode != int(direct_mode["idx"])) or (
+                                (int(direct_mode["flags"]) & 0x100)
+                                and int(direct_mode["brightness"]) == 0
+                                and int(direct_mode["brightness_max"]) > 0
+                            )
+                            if need_mode:
+                                try:
+                                    pkt = self._pack_mode_update(int(direct_mode["idx"]), direct_mode, used_proto)
+                                    self._send(idx, self.PKT_UPDATE_MODE, pkt)
+                                except Exception:
+                                    pass
+                        ctrls.append(
+                            {
+                                "id": parsed["id"],
+                                "backend": parsed["backend"],
+                                "idx": parsed["idx"],
+                                "name": parsed["name"],
+                                "type": parsed["type"],
+                                "leds": parsed["leds"],
+                            }
+                        )
 
             self.controllers = ctrls
             self.connected = True
@@ -367,6 +647,9 @@ class OpenRgbClient:
         self, accent: tuple[int, int, int], stops: list[tuple[int, int, int]], gradient: bool
     ) -> bool:
         if not self.connected or self._sock is None:
+            return False
+        if not self._drain_async():
+            self.close()
             return False
         try:
             for c in self.controllers:
@@ -518,6 +801,14 @@ class RgbSyncManager:
         self._last_sent_stops: list[tuple[int, int, int]] | None = None
         self._last_sent_t = 0.0
         self._auto_launched_openrgb = False
+        self._sys_cache_t = 0.0
+        self._sys_cache: dict = {
+            "msi_conflict": False,
+            "msi_processes": [],
+            "msi_installed": False,
+            "openrgb_service": False,
+            "pawnio_running": False,
+        }
 
         self._openrgb = OpenRgbClient()
         self._razer = RazerChromaClient()
@@ -701,7 +992,24 @@ class RgbSyncManager:
             self._dirty = False
         self._last_sent_t = now
 
+    def _refresh_sys_cache(self, force: bool = False) -> dict:
+        now = time.monotonic()
+        if not force and (now - self._sys_cache_t) < 3.0:
+            return self._sys_cache
+        conflicts = get_msi_conflict()
+        info = {
+            "msi_conflict": bool(conflicts),
+            "msi_processes": conflicts,
+            "msi_installed": is_msi_installed(),
+            "openrgb_service": get_service_state("OpenRGB") == "running",
+            "pawnio_running": get_service_state("PawnIO") == "running",
+        }
+        self._sys_cache = info
+        self._sys_cache_t = now
+        return info
+
     def status(self) -> dict:
+        sys_info = self._refresh_sys_cache()
         with self._lock:
             acc = scale_rgb(clamp_rgb((self._cur_accent[0], self._cur_accent[1], self._cur_accent[2])), self.brightness)
             stops = [scale_rgb(clamp_rgb((st[0], st[1], st[2])), self.brightness) for st in self._cur_stops]
@@ -721,4 +1029,5 @@ class RgbSyncManager:
                 "openrgb_installed": find_openrgb_exe() is not None,
                 "razer_connected": self._razer.connected,
                 "devices": devs,
+                **sys_info,
             }

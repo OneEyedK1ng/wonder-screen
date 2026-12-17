@@ -28,7 +28,12 @@ import live_themes
 import wallpaper_fetcher
 from aorus_lcd import AorusLcdPanel
 from media_engine import MediaLibrary
-from rgb_sync import RgbSyncManager, launch_openrgb_server
+from rgb_sync import (
+    RgbSyncManager,
+    launch_openrgb_server,
+    restore_msi_mystic_elevated,
+    stop_msi_mystic_elevated,
+)
 from sensors import SensorPoller
 from usblcd_bridge import (
     USBLCDNEW_EXE,
@@ -54,7 +59,7 @@ WEB_DIR = RESOURCE_DIR / "web"
 ICON_PATH = RESOURCE_DIR / "icon.ico"
 CONFIG_PATH = DATA_DIR / "config.json"
 PID_PATH = DATA_DIR / "wonderscreen.pid"
-APP_VERSION = "4.0-native"
+APP_VERSION = "4.1-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -1475,6 +1480,28 @@ def make_handler(app: WonderApp):
             if path == "/api/rgb/launch-openrgb":
                 launched = launch_openrgb_server()
                 self._send_json({"ok": launched, "rgb_sync": app.rgb.probe()})
+                return
+
+            if path == "/api/rgb/stop-msi":
+                ok = stop_msi_mystic_elevated()
+                if ok:
+                    def _reprobe() -> None:
+                        time.sleep(2.2)
+                        app.rgb._refresh_sys_cache(force=True)
+                        app.rgb.probe()
+                    threading.Thread(target=_reprobe, daemon=True).start()
+                self._send_json({"ok": ok, "rgb_sync": app.rgb.status()})
+                return
+
+            if path == "/api/rgb/restore-msi":
+                ok = restore_msi_mystic_elevated()
+                if ok:
+                    def _reprobe_rest() -> None:
+                        time.sleep(2.0)
+                        app.rgb._refresh_sys_cache(force=True)
+                        app.rgb.probe()
+                    threading.Thread(target=_reprobe_rest, daemon=True).start()
+                self._send_json({"ok": ok, "rgb_sync": app.rgb.status()})
                 return
 
             if path == "/api/rgb/control":

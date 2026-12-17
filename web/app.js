@@ -251,11 +251,18 @@ async function pollStatus() {
           ? "OpenRGB SDK выкл — нажми «Запустить OpenRGB»"
           : "Нет активных SDK (OpenRGB / Razer Chroma)";
       } else {
-        $("rgb-status-lbl").textContent = `${parts.join(" • ")} • ${devs.length} устр.`;
+        const suffix = rgb.msi_conflict ? " • конфликт MSI Mystic Light" : "";
+        $("rgb-status-lbl").textContent = `${parts.join(" • ")} • ${devs.length} устр.${suffix}`;
       }
     }
     if ($("btn-rgb-openrgb")) {
       $("btn-rgb-openrgb").classList.toggle("hidden", !(rgb.openrgb_installed && !rgb.openrgb_connected));
+    }
+    if ($("btn-rgb-stop-msi")) {
+      $("btn-rgb-stop-msi").classList.toggle("hidden", !rgb.msi_conflict);
+    }
+    if ($("btn-rgb-restore-msi")) {
+      $("btn-rgb-restore-msi").classList.toggle("hidden", !(!rgb.msi_conflict && rgb.msi_installed));
     }
     if ($("rgb-devices")) {
       const key = devs.map((d) => `${d.id}:${d.leds}`).join("|");
@@ -1020,6 +1027,38 @@ function wireEvents() {
         btn.disabled = false;
         btn.textContent = "Запустить OpenRGB";
         pollStatus();
+      }
+    });
+  }
+  if ($("btn-rgb-stop-msi")) {
+    $("btn-rgb-stop-msi").addEventListener("click", async () => {
+      const btn = $("btn-rgb-stop-msi");
+      btn.disabled = true;
+      btn.textContent = "Останавливаю MSI...";
+      try {
+        await apiJson("/api/rgb/stop-msi", { method: "POST" });
+      } finally {
+        setTimeout(() => {
+          btn.disabled = false;
+          btn.textContent = "Забрать RGB у MSI";
+          pollStatus();
+        }, 2500);
+      }
+    });
+  }
+  if ($("btn-rgb-restore-msi")) {
+    $("btn-rgb-restore-msi").addEventListener("click", async () => {
+      const btn = $("btn-rgb-restore-msi");
+      btn.disabled = true;
+      btn.textContent = "Возвращаю MSI...";
+      try {
+        await apiJson("/api/rgb/restore-msi", { method: "POST" });
+      } finally {
+        setTimeout(() => {
+          btn.disabled = false;
+          btn.textContent = "Вернуть MSI RGB";
+          pollStatus();
+        }, 2200);
       }
     });
   }
