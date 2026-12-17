@@ -454,13 +454,14 @@ class MediaLibrary:
         overlay_cfg: dict,
         sensors: SensorSnapshot,
         need_preview: bool = True,
+        copy_img: bool = True,
     ) -> tuple[bytes, bytes]:
         overlay_on = bool(overlay_cfg.get("enabled", True))
         if img.size != (target_w, target_h):
             img = ImageOps.fit(img, (target_w, target_h), Image.Resampling.LANCZOS)
 
         if img.mode == "RGB":
-            upright_rgb = img.copy() if overlay_on else img
+            upright_rgb = img.copy() if (overlay_on and copy_img) else img
         else:
             upright_rgb = img.convert("RGB")
 
@@ -481,11 +482,11 @@ class MediaLibrary:
         prev_bytes = b""
         if need_preview:
             prev_img = upright_rgb
-            if prev_img.width > 800:
-                ph = max(1, int(800 * prev_img.height / prev_img.width))
-                prev_img = prev_img.resize((800, ph), Image.Resampling.BILINEAR)
+            if prev_img.width > 640:
+                ph = max(1, int(640 * prev_img.height / prev_img.width))
+                prev_img = prev_img.resize((640, ph), Image.Resampling.BILINEAR)
             prev_buf = io.BytesIO()
-            prev_img.save(prev_buf, format="JPEG", quality=82, subsampling=2)
+            prev_img.save(prev_buf, format="JPEG", quality=75, subsampling=2)
             prev_bytes = prev_buf.getvalue()
 
         if rot == 180:
@@ -522,7 +523,7 @@ class MediaLibrary:
 
         with Image.open(io.BytesIO(frame_bytes)) as im:
             return self.render_pil_with_preview(
-                im, target_w, target_h, rotation, quality, overlay_cfg, sensors, need_preview=need_preview
+                im, target_w, target_h, rotation, quality, overlay_cfg, sensors, need_preview=need_preview, copy_img=False
             )
 
     def render_frame(

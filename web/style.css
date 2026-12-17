@@ -296,6 +296,12 @@ body {
   color: var(--cyan);
 }
 
+.tool-btn.active-mode {
+  border-color: rgba(16, 185, 129, 0.7);
+  background: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+}
+
 .tool-btn.reset-btn {
   border-color: rgba(245, 158, 11, 0.35);
   color: #fde68a;
@@ -356,6 +362,8 @@ body {
   object-fit: contain;
   border-radius: 15px;
   background: #000;
+  transform: translateZ(0);
+  contain: strict;
 }
 
 .device-badge {
@@ -528,7 +536,8 @@ select {
 }
 
 .lib-item.active {
-  border-color: var(--text);
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.35);
 }
 
 .lib-item img {
@@ -1023,6 +1032,7 @@ select {
   border: 1px solid var(--border-hi);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6);
   z-index: 50;
+  cursor: pointer;
 }
 
 .progress-top {

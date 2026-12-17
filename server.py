@@ -40,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 CONFIG_PATH = APP_DIR / "config.json"
 PID_PATH = APP_DIR / "wonderscreen.pid"
-APP_VERSION = "3.5-native"
+APP_VERSION = "3.6-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -101,6 +101,10 @@ def deep_merge(base: dict, patch: dict) -> dict:
     return out
 
 
+def _copy_cfg(d: dict) -> dict:
+    return {k: (dict(v) if isinstance(v, dict) else v) for k, v in d.items()}
+
+
 class WonderApp:
     def __init__(self) -> None:
         self.cfg_lock = threading.Lock()
@@ -142,6 +146,8 @@ class WonderApp:
         self._daily_sync_lock = threading.Lock()
         self._daily_sync_running = False
         self._daily_sync_note = ""
+        self._window_visible = True
+        self._index_total = len(wallpaper_fetcher.load_catalog_index(APP_DIR).get("items", []))
 
         self._stop = threading.Event()
         self._reconnect_req = threading.Event()
@@ -151,6 +157,9 @@ class WonderApp:
         self._quitting = False
 
     def show_window(self) -> None:
+        self._window_visible = True
+        with self._preview_cond:
+            self._preview_cond.notify_all()
         if self._window is not None:
             try:
                 self._window.show()
@@ -170,11 +179,13 @@ class WonderApp:
         return cfg
 
     def _save_config(self) -> None:
-        CONFIG_PATH.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = CONFIG_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(CONFIG_PATH)
 
     def get_cfg(self) -> dict:
         with self.cfg_lock:
-            return json.loads(json.dumps(self.cfg))
+            return _copy_cfg(self.cfg)
 
     def update_cfg(self, patch: dict) -> dict:
         with self.cfg_lock:
@@ -188,7 +199,7 @@ class WonderApp:
             self._save_config()
             if isinstance(patch.get("slideshow"), dict) and patch["slideshow"].get("enabled") is True:
                 self._last_switch_time = time.time()
-            return json.loads(json.dumps(self.cfg))
+            return _copy_cfg(self.cfg)
 
     def combined_items(self) -> list[dict]:
         cfg = self.get_cfg()
@@ -593,6 +604,7 @@ class WonderApp:
             self._daily_sync_running = True
             self._daily_sync_note = "Собираю новинки в базу..."
             idx_stats = wallpaper_fetcher.sync_catalog_index(APP_DIR)
+            self._index_total = int(idx_stats.get("total", self._index_total))
 
             target_v = max(0, min(6, int(ds.get("daily_videos", 2))))
             target_p = max(0, min(6, int(ds.get("daily_photos", 2))))
@@ -849,7 +861,7 @@ class WonderApp:
 
             t0 = time.perf_counter()
             usb_bytes: bytes | None = None
-            need_prev = (self._preview_clients > 0) or ((time.monotonic() - self._last_preview_req) < 3.0)
+            need_prev = (self._window_visible and self._preview_clients > 0) or ((time.monotonic() - self._last_preview_req) < 3.0)
 
             if True:
                 snap = self.sensors.get()
@@ -971,6 +983,7 @@ def make_handler(app: WonderApp):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True
+        timeout = 10
 
         def log_message(self, format: str, *args) -> None:
             return
@@ -1005,7 +1018,6 @@ def make_handler(app: WonderApp):
 
             if path == "/api/status":
                 cfg = app.get_cfg()
-                idx = wallpaper_fetcher.load_catalog_index(APP_DIR)
                 self._send_json(
                     {
                         "version": APP_VERSION,
@@ -1015,7 +1027,7 @@ def make_handler(app: WonderApp):
                         "actual_fps": app.actual_fps,
                         "daily_sync_running": app._daily_sync_running,
                         "daily_sync_note": app._daily_sync_note,
-                        "index_total": len(idx.get("items", [])),
+                        "index_total": app._index_total,
                         "aorus": app.aorus_status_dict(),
                         "sensors": app.sensors.get().to_dict(),
                         "settings": cfg,
@@ -1112,11 +1124,19 @@ def make_handler(app: WonderApp):
                     last_seq = app._preview_seq
                     init_jpg = app._latest_preview
                 try:
+                    try:
+                        self.connection.settimeout(5.0)
+                    except Exception:
+                        pass
                     if not init_jpg:
                         init_jpg = app.get_preview_jpeg()
                     if init_jpg:
                         _write_mjpg_frame(init_jpg)
                     while not app._stop.is_set():
+                        if not app._window_visible:
+                            with app._preview_cond:
+                                app._preview_cond.wait(timeout=1.0)
+                            continue
                         with app._preview_cond:
                             if app._preview_seq == last_seq:
                                 app._preview_cond.wait(timeout=1.5)
@@ -1166,7 +1186,8 @@ def make_handler(app: WonderApp):
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             ctype, _ = mimetypes.guess_type(str(target))
-            self._send_bytes(target.read_bytes(), ctype or "application/octet-stream", cache="no-cache")
+            cc = "no-store" if target.suffix.lower() in (".html", ".js", ".css") else "max-age=3600"
+            self._send_bytes(target.read_bytes(), ctype or "application/octet-stream", cache=cc)
 
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -1723,10 +1744,14 @@ def main() -> None:
 
             def on_closing():
                 if not app._quitting:
+                    app._window_visible = False
                     window.hide()
                     return False
 
             def on_shown():
+                app._window_visible = True
+                with app._preview_cond:
+                    app._preview_cond.notify_all()
                 threading.Thread(
                     target=_apply_native_window_chrome,
                     args=("WonderScreen", APP_DIR / "icon.ico"),

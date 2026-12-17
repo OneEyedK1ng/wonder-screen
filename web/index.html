@@ -192,9 +192,9 @@
         <div class="cat-toolbar">
           <div class="cat-source-row">
             <div class="seg-group" id="cat-source-tabs">
-              <button class="seg active" data-source="live">Живые видео (10k+)</button>
+              <button class="seg active" data-source="live">Живые видео (MoeWalls)</button>
               <button class="seg" data-source="daily">База новинок (авто)</button>
-              <button class="seg" data-source="photo">HD Фото (500k+)</button>
+              <button class="seg" data-source="photo">HD Фото (Wallhaven)</button>
             </div>
             <div class="cat-sync-box">
               <span id="cat-total" class="muted"></span>
@@ -277,7 +277,7 @@
           <div class="panel">
             <div class="panel-head">
               <h3>Виджеты на экране</h3>
-              <label class="switch"><input id="ov-enabled" type="checkbox" checked /><span class="slider"></span></label>
+              <label class="switch"><input id="ov-enabled" type="checkbox" checked aria-label="Включить виджеты на экране" /><span class="slider"></span></label>
             </div>
 
             <div class="style-cards" id="ov-style-cards">
@@ -428,7 +428,7 @@
               <button id="btn-panel-reset" class="tool-btn reset-btn">Перезагрузить экран (USB-сброс)</button>
               <label class="check-pill">
                 <input id="set-live-motion" type="checkbox" checked />
-                Живое движение на фото
+                Оживить фото
               </label>
             </div>
           </div>
@@ -442,8 +442,7 @@
 
             <div class="panel-actions">
               <button id="btn-aorus-push" class="tool-btn primary">Отправить текущие обои на 5090</button>
-              <button id="btn-aorus-mode-img" class="tool-btn">Загруженное фото</button>
-              <button id="btn-aorus-mode-gif" class="tool-btn">Загруженная GIF</button>
+              <button id="btn-aorus-mode-gif" class="tool-btn">Свои обои</button>
               <button id="btn-aorus-mode-stock" class="tool-btn">Стоковый (Faith 1)</button>
               <button id="btn-aorus-power" class="tool-btn reset-btn">Вкл / Выкл</button>
               <button id="btn-aorus-recover" class="tool-btn reset-btn" title="Если экранчик 5090 завис на Loading или потемнел">Починить 5090</button>
@@ -455,9 +454,9 @@
                 <option value="80">Быстро (80 мс)</option>
               </select>
               <select id="aorus-brightness" title="Усиление яркости и контраста для экранчика 5090 (применяется сразу)">
-                <option value="1.0">Яркость: 100%</option>
+                <option value="1">Яркость: 100%</option>
                 <option value="1.35">Яркость: +35%</option>
-                <option value="1.65" selected>Яркость: +65% (стекло)</option>
+                <option value="1.65">Яркость: +65% (стекло)</option>
                 <option value="1.9">Яркость: Макс</option>
               </select>
               <label class="check-pill" title="Показывать температуру и загрузку GPU на экране карты (без GPU Power)">

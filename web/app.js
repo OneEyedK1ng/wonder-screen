@@ -21,7 +21,15 @@ let previewRetryTimer = null;
 let lastSlideshowOn = null;
 let lastSlideshowSegVal = null;
 let scrollRafPending = false;
+let catalogVideoToken = 0;
 const BLANK_IMG = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+function setSelectNumeric(el, val) {
+  if (!el || val == null || document.activeElement === el) return;
+  const num = Number(val);
+  const opt = Array.from(el.options).find((o) => Math.abs(Number(o.value) - num) < 0.01);
+  if (opt) el.value = opt.value;
+}
 
 function setAorusBusy(busy) {
   const locked = !!(busy || aorusLocalBusy);
@@ -87,6 +95,11 @@ function syncSettingsUI(s) {
   if ($("live-motion-toggle")) $("live-motion-toggle").checked = liveMotionOn;
   if ($("set-live-motion")) $("set-live-motion").checked = liveMotionOn;
 
+  const ao = s.aorus || {};
+  if ($("aorus-sensor-feed")) $("aorus-sensor-feed").checked = !!ao.sensor_feed;
+  setSelectNumeric($("aorus-gif-speed"), ao.gif_delay_ms ?? 200);
+  setSelectNumeric($("aorus-brightness"), ao.brightness ?? 1.65);
+
   if (prevActive !== activeId && allLibraryItems.length) {
     renderLibrary();
   }
@@ -121,11 +134,6 @@ function syncSettingsUI(s) {
 
   const ds = s.daily_sync || {};
   if ($("daily-sync-enabled")) $("daily-sync-enabled").checked = ds.enabled !== false;
-
-  const ao = s.aorus || {};
-  if ($("aorus-sensor-feed")) $("aorus-sensor-feed").checked = !!ao.sensor_feed;
-  if ($("aorus-gif-speed")) $("aorus-gif-speed").value = String(ao.gif_delay_ms || 200);
-  if ($("aorus-brightness")) $("aorus-brightness").value = String(ao.brightness || 1.65);
 }
 
 async function pollStatus() {
@@ -150,7 +158,7 @@ async function pollStatus() {
       banner.classList.add("hidden");
     }
 
-    $("panel-id").textContent = st.panel ? `PM=${st.panel.pm} SUB=${st.panel.sub}` : "";
+    $("panel-id").textContent = st.panel ? st.panel.model_name : "";
     $("meta-res").textContent = `${st.settings.width}×${st.settings.height} • ${st.actual_fps || 0} FPS`;
 
     const sn = st.sensors || {};
@@ -180,6 +188,12 @@ async function pollStatus() {
         : aoSt.error || "Не обнаружен (I2C 0x61)";
     }
     setAorusBusy(aoUploading);
+    if ($("btn-aorus-mode-gif")) {
+      $("btn-aorus-mode-gif").classList.toggle("active-mode", !!aoSt.connected && !!aoSt.is_on && aoSt.mode === 5);
+    }
+    if ($("btn-aorus-mode-stock")) {
+      $("btn-aorus-mode-stock").classList.toggle("active-mode", !!aoSt.connected && !!aoSt.is_on && aoSt.mode === 0);
+    }
     if ($("btn-aorus-power")) {
       $("btn-aorus-power").dataset.nextPower = aoSt.is_on ? "0" : "1";
       $("btn-aorus-power").textContent = aoSt.is_on ? "Выключить 5090" : "Включить 5090";
@@ -228,20 +242,21 @@ function updatePreviewStream() {
 }
 
 function stopAllCatalogVideos() {
+  catalogVideoToken += 1;
   document.querySelectorAll("#cat-grid video").forEach((v) => {
     try {
       v.pause();
       v.removeAttribute("src");
       v.load();
     } catch {}
-    const wrap = v.parentElement;
     v.remove();
-    if (wrap) {
-      const img = wrap.querySelector("img");
-      if (img) img.classList.remove("hidden");
-      const btn = wrap.querySelector(".cat-play-btn");
-      if (btn) btn.textContent = "▶";
-    }
+  });
+  document.querySelectorAll("#cat-grid .cat-thumb-wrap img").forEach((img) => {
+    img.classList.remove("hidden");
+  });
+  document.querySelectorAll("#cat-grid .cat-play-btn").forEach((btn) => {
+    btn.disabled = false;
+    btn.textContent = "▶";
   });
 }
 
@@ -302,7 +317,7 @@ function renderLibrary() {
     const tag = document.createElement("div");
     tag.className = "lib-tag";
     const liveMotionOn = !(currentSettings && currentSettings.live_motion === false);
-    tag.textContent = item.kind === "live" ? "24 fps" : item.frame_count > 1 ? `${item.fps} fps` : liveMotionOn ? "HD • Live" : "HD";
+    tag.textContent = item.kind === "live" ? "24 fps" : item.frame_count > 1 ? `${item.fps} fps` : liveMotionOn ? "Фото • Движ." : "Фото";
     info.append(name, tag);
 
     el.appendChild(info);
@@ -388,7 +403,10 @@ async function trackJob(jobId, label) {
         setTimeout(() => $("progress-wrap").classList.add("hidden"), 2200);
         return true;
       }
-      if (job.status === "error") return false;
+      if (job.status === "error") {
+        setTimeout(() => $("progress-wrap").classList.add("hidden"), 6000);
+        return false;
+      }
     } catch {
       return false;
     }
@@ -407,16 +425,25 @@ function installedMoewallsSlugs() {
 function toggleCardVideoPreview(tw, img, playBtn, pageUrl) {
   const existing = tw.querySelector("video");
   if (existing) {
-    existing.pause();
+    try {
+      existing.pause();
+      existing.removeAttribute("src");
+      existing.load();
+    } catch {}
     existing.remove();
     img.classList.remove("hidden");
     playBtn.textContent = "▶";
     return;
   }
+  const tok = catalogVideoToken;
   playBtn.disabled = true;
   playBtn.textContent = "...";
   apiJson(`/api/catalog/live-preview?page_url=${encodeURIComponent(pageUrl)}`)
     .then((res) => {
+      if (tok !== catalogVideoToken || currentView !== "catalog" || !tw.isConnected) {
+        playBtn.textContent = "▶";
+        return;
+      }
       if (!res.video_url) throw new Error("no video");
       const vid = document.createElement("video");
       vid.src = res.video_url;
@@ -788,21 +815,15 @@ function wireEvents() {
       }).then(pollStatus);
     });
   }
-  if ($("btn-aorus-mode-img")) {
-    $("btn-aorus-mode-img").addEventListener("click", () => {
-      apiJson("/api/aorus/control", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: 3, overlay_mask: 0 }),
-      }).then(pollStatus);
-    });
+  if ($("progress-wrap")) {
+    $("progress-wrap").addEventListener("click", () => $("progress-wrap").classList.add("hidden"));
   }
   if ($("btn-aorus-mode-gif")) {
     $("btn-aorus-mode-gif").addEventListener("click", () => {
       apiJson("/api/aorus/control", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: 5, overlay_mask: 0 }),
+        body: JSON.stringify({ mode: 5, overlay_mask: 0, sensor_feed: false }),
       }).then(pollStatus);
     });
   }
