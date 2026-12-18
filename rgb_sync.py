@@ -791,8 +791,12 @@ class OpenRgbClient:
     def _pack_mode_update(mode_idx: int, m: dict, proto: int) -> bytes:
         name_b = (m["name"] or "").encode("utf-8", errors="ignore") + b"\x00"
         br = int(m["brightness"])
-        if (int(m["flags"]) & 0x100) and br == 0 and int(m["brightness_max"]) > 0:
-            br = int(m["brightness_max"])
+        bmax = int(m["brightness_max"])
+        if bmax > 0 and br < bmax and (
+            ((int(m["flags"]) & 0x100) and br == 0)
+            or (m.get("name") or "").strip().lower().startswith("direct")
+        ):
+            br = bmax
         body = bytearray()
         body.extend(struct.pack("<iH", int(mode_idx), len(name_b)))
         body.extend(name_b)
@@ -1001,16 +1005,23 @@ class OpenRgbClient:
                                 (m for m in modes if (m.get("name") or "").strip().lower().startswith("direct")),
                                 None,
                             )
+                        is_dram = self._is_dram_ctrl(parsed)
                         if direct_mode is not None:
-                            need_mode = (active_mode != int(direct_mode["idx"])) or (
-                                (int(direct_mode["flags"]) & 0x100)
-                                and int(direct_mode["brightness"]) == 0
-                                and int(direct_mode["brightness_max"]) > 0
+                            need_mode = (
+                                is_dram
+                                or (active_mode != int(direct_mode["idx"]))
+                                or (
+                                    (int(direct_mode["flags"]) & 0x100)
+                                    and int(direct_mode["brightness"]) == 0
+                                    and int(direct_mode["brightness_max"]) > 0
+                                )
                             )
                             if need_mode:
                                 try:
                                     pkt = self._pack_mode_update(int(direct_mode["idx"]), direct_mode, used_proto)
                                     self._send(idx, self.PKT_UPDATE_MODE, pkt)
+                                    if is_dram:
+                                        time.sleep(0.06)
                                 except Exception:
                                     pass
                         ctrls.append(

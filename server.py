@@ -59,7 +59,7 @@ WEB_DIR = RESOURCE_DIR / "web"
 ICON_PATH = RESOURCE_DIR / "icon.ico"
 CONFIG_PATH = DATA_DIR / "config.json"
 PID_PATH = DATA_DIR / "wonderscreen.pid"
-APP_VERSION = "4.7-native"
+APP_VERSION = "4.8-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
