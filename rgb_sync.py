@@ -206,6 +206,57 @@ def get_service_state(name: str) -> str:
         return "missing"
 
 
+def is_ledkeeper_running() -> bool:
+    if psutil is not None:
+        try:
+            for p in psutil.process_iter(["name"]):
+                if (p.info.get("name") or "").lower() == "ledkeeper2.exe":
+                    return True
+            return False
+        except Exception:
+            pass
+    try:
+        res = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq LEDKeeper2.exe", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        return "ledkeeper2.exe" in (res.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def stop_ledkeeper_non_elevated() -> bool:
+    """Kill respawned LEDKeeper2.exe if running without elevation; returns True if killed."""
+    if not is_ledkeeper_running():
+        return False
+    if psutil is not None:
+        try:
+            for p in psutil.process_iter(["name"]):
+                if (p.info.get("name") or "").lower() == "ledkeeper2.exe":
+                    p.kill()
+        except Exception:
+            pass
+    if is_ledkeeper_running():
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "LEDKeeper2.exe"],
+                capture_output=True,
+                timeout=2.0,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except Exception:
+            pass
+    deadline = time.time() + 0.8
+    while time.time() < deadline:
+        if not is_ledkeeper_running():
+            return True
+        time.sleep(0.05)
+    return not is_ledkeeper_running()
+
+
 def get_msi_conflict() -> list[str]:
     conflicts: list[str] = []
     if psutil is not None:
@@ -887,6 +938,9 @@ class OpenRgbClient:
                     # On MSI 761 boards, switch JARGB ports out of Gen2 mode so 761-byte Direct frames apply.
                     is_msi = "msi" in (parsed.get("name") or "").lower()
                     if is_msi:
+                        if is_ledkeeper_running() and get_service_state("Mystic_Light_Service") != "running":
+                            if stop_ledkeeper_non_elevated():
+                                time.sleep(0.15)
                         try:
                             msi761_init_gen1()
                         except Exception:
@@ -1237,6 +1291,8 @@ class RgbSyncManager:
         self._bypass_feed_throttle = False
         self._snap_pending = False
         self._last_probe_t = 0.0
+        self._last_guard_t = 0.0
+        self._last_wall_t = time.time()
         self._last_sent_accent: tuple[int, int, int] | None = None
         self._last_sent_stops: list[tuple[int, int, int]] | None = None
         self._last_sent_t = 0.0
@@ -1436,6 +1492,31 @@ class RgbSyncManager:
                 self._openrgb.apply_palette((0, 0, 0), [(0, 0, 0)] * 3, False)
                 self._openrgb.close()
             return
+
+        # Sleep/wake recovery + periodic guard against respawned LEDKeeper2.exe stealing Gen2
+        if use_orgb:
+            now_wall = time.time()
+            if abs(now_wall - self._last_wall_t) > 10.0:
+                self._last_wall_t = now_wall
+                if is_ledkeeper_running() and get_service_state("Mystic_Light_Service") != "running":
+                    stop_ledkeeper_non_elevated()
+                time.sleep(1.0)
+                self._openrgb.connect()
+                self._refresh_sys_cache(force=True)
+                snap_now = True
+                self._dirty = True
+            else:
+                self._last_wall_t = now_wall
+
+            if now - self._last_guard_t >= 6.0:
+                self._last_guard_t = now
+                if is_ledkeeper_running() and get_service_state("Mystic_Light_Service") != "running":
+                    if stop_ledkeeper_non_elevated():
+                        time.sleep(0.15)
+                        self._openrgb.connect()
+                        self._refresh_sys_cache(force=True)
+                        snap_now = True
+                        self._dirty = True
 
         # Auto-discover every 8s if enabled backend isn't connected yet
         if now - self._last_probe_t >= 8.0:
