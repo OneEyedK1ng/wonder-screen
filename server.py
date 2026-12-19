@@ -59,7 +59,7 @@ WEB_DIR = RESOURCE_DIR / "web"
 ICON_PATH = RESOURCE_DIR / "icon.ico"
 CONFIG_PATH = DATA_DIR / "config.json"
 PID_PATH = DATA_DIR / "wonderscreen.pid"
-APP_VERSION = "4.8-native"
+APP_VERSION = "4.9-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -1488,9 +1488,13 @@ def make_handler(app: WonderApp):
                 ok = stop_msi_mystic_elevated()
                 if ok:
                     def _reprobe() -> None:
-                        time.sleep(2.2)
+                        time.sleep(4.5)
                         app.rgb._refresh_sys_cache(force=True)
                         app.rgb.probe()
+                        if not app.rgb._openrgb.connected:
+                            time.sleep(3.0)
+                            app.rgb._refresh_sys_cache(force=True)
+                            app.rgb.probe()
                     threading.Thread(target=_reprobe, daemon=True).start()
                 self._send_json({"ok": ok, "rgb_sync": app.rgb.status()})
                 return

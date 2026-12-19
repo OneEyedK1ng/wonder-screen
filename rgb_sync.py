@@ -274,8 +274,12 @@ def get_msi_conflict() -> list[str]:
     return conflicts
 
 
+LEDKEEPER_EXE = Path(r"C:\Program Files (x86)\MSI\MSI Center\Mystic Light\LEDKeeper2.exe")
+LEDKEEPER_DISABLED = Path(r"C:\Program Files (x86)\MSI\MSI Center\Mystic Light\LEDKeeper2.exe.disabled")
+
+
 def is_msi_installed() -> bool:
-    if Path(r"C:\Program Files (x86)\MSI\MSI Center\Mystic Light\LEDKeeper2.exe").exists():
+    if LEDKEEPER_EXE.exists() or LEDKEEPER_DISABLED.exists():
         return True
     return (
         get_service_state("Mystic_Light_Service") != "missing"
@@ -291,11 +295,16 @@ def _run_elevated_ps(ps_script: str) -> bool:
 
 
 def stop_msi_mystic_elevated() -> bool:
+    src = str(LEDKEEPER_EXE)
+    dst = str(LEDKEEPER_DISABLED)
     ps = (
         "Stop-Service Mystic_Light_Service, LightKeeperService -Force -ErrorAction SilentlyContinue; "
-        "Set-Service Mystic_Light_Service -StartupType Manual -ErrorAction SilentlyContinue; "
-        "Set-Service LightKeeperService -StartupType Manual -ErrorAction SilentlyContinue; "
+        "Set-Service Mystic_Light_Service -StartupType Disabled -ErrorAction SilentlyContinue; "
+        "Set-Service LightKeeperService -StartupType Disabled -ErrorAction SilentlyContinue; "
         "Stop-Process -Name LEDKeeper2 -Force -ErrorAction SilentlyContinue; "
+        "Start-Sleep -Milliseconds 300; "
+        f"if (Test-Path -LiteralPath '{src}') {{ "
+        f"Move-Item -LiteralPath '{src}' -Destination '{dst}' -Force -ErrorAction SilentlyContinue }}; "
         "if (Get-Service OpenRGB -ErrorAction SilentlyContinue) { "
         "Restart-Service OpenRGB -Force -ErrorAction SilentlyContinue }"
     )
@@ -303,7 +312,11 @@ def stop_msi_mystic_elevated() -> bool:
 
 
 def restore_msi_mystic_elevated() -> bool:
+    src = str(LEDKEEPER_EXE)
+    dst = str(LEDKEEPER_DISABLED)
     ps = (
+        f"if ((Test-Path -LiteralPath '{dst}') -and -not (Test-Path -LiteralPath '{src}')) {{ "
+        f"Move-Item -LiteralPath '{dst}' -Destination '{src}' -Force -ErrorAction SilentlyContinue }}; "
         "Set-Service Mystic_Light_Service -StartupType Automatic -ErrorAction SilentlyContinue; "
         "Set-Service LightKeeperService -StartupType Automatic -ErrorAction SilentlyContinue; "
         "Start-Service LightKeeperService, Mystic_Light_Service -ErrorAction SilentlyContinue"
