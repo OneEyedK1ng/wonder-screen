@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import colorsys
+from functools import lru_cache
 import ctypes
 import http.client
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -95,21 +97,25 @@ def _normalize_vivid(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
 
 
 def _calibrate_dram_rgb(rgb: tuple[int, int, int], profile: str = "normal") -> tuple[int, int, int]:
-    """Optional color correction for DRAM controllers (normal | cool | bgr)."""
+    """Optional color correction for DRAM controllers (normal | cool | fury | rbg | bgr)."""
+    if profile == "fury":
+        # Measured blue wallpaper reference: #40adf5 -> #0023f5.
+        # Blend back to the original color near neutrals and other hues.
+        r, g, b = rgb
+        strength = max(0.0, min(1.0, (b - g) / max(1, b * 0.25),
+                                (b - r) / max(1, b * 0.55)))
+        # White balance for FURY. Fade the correction out at 20% saturation.
+        neutral = max(0.0, 1.0 - 5.0 * (max(rgb) - min(rgb)) / max(1, max(rgb)))
+        red_gain = 1.0 - neutral * (1.0 - 21 / 255.0)
+        green_gain = 1.0 - neutral * (1.0 - 29 / 255.0)
+        return clamp_rgb((r * (1 - strength) * red_gain,
+                          g * (1 - 0.80 * strength) * green_gain, b))
     if profile == "bgr":
         return (rgb[2], rgb[1], rgb[0])
+    if profile == "rbg":
+        return (rgb[0], rgb[2], rgb[1])
     if profile == "cool":
-        mx = max(rgb)
-        mn = min(rgb)
-        s = (mx - mn) / max(1, mx)
-        neutral = max(0.0, 1.0 - s * 1.6)
-        return clamp_rgb(
-            (
-                rgb[0] * (1.0 - 0.25 * neutral),
-                rgb[1] * (1.0 - 0.15 * neutral),
-                float(rgb[2]),
-            )
-        )
+        return clamp_rgb((rgb[0] * 0.65, rgb[1] * 0.52, float(rgb[2])))
     return rgb
 
 
@@ -144,7 +150,7 @@ def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
         return (255, 255, 255)
 
     scores = (s ** 1.65) * np.sqrt(l) + 0.08 * l
-    top_k = max(4, min(48, len(scores) // 5))
+    top_k = min(len(scores), max(4, min(48, len(scores) // 5)))
     top_idx = np.argpartition(scores, -top_k)[-top_k:]
     w = scores[top_idx] + 1e-4
     avg = (f[top_idx] * w[:, None]).sum(axis=0) / w.sum()
@@ -152,11 +158,36 @@ def _dominant_from_pixels(arr_rgb: np.ndarray) -> tuple[int, int, int]:
 
 
 def extract_wallpaper_palette(
-    img: Image.Image,
+    img: Image.Image, sides: bool = False, item_id: str = "",
 ) -> tuple[tuple[int, int, int], list[tuple[int, int, int]]]:
     """Extract dominant accent color + 3 horizontal gradient stops [left, center, right]."""
+    if sides and item_id == "d3ba5726a5":  # Kitsune Anime Girl Sakura: flowers and white background
+        red, white = (255, 0, 0), (255, 255, 255)
+        return red, [red, red, white]
+    if sides and item_id == "014c911f33":  # Yin And Yang: fixed orientation across the loop
+        return (128, 128, 128), [(255, 255, 255), (128, 128, 128), (0, 0, 0)]
     small = img.convert("RGB").resize((36, 16), Image.Resampling.BILINEAR)
     arr = np.asarray(small, dtype=np.uint8)
+    if sides:
+        def side_color(region):
+            # Keep black backgrounds dark instead of boosting shadow noise.
+            brightness = region.max(axis=2)
+            if np.count_nonzero(brightness >= 38) < brightness.size * 0.06:
+                return (0, 0, 0)
+            if np.ptp(region, axis=2).max() <= 32:
+                level = min(255, int(brightness.mean() * 2.5))
+                return (level, level, level)
+            return _dominant_from_pixels(region)
+        left, right = side_color(arr[:, :18]), side_color(arr[:, 18:])
+        mid = tuple((x + y + 1) // 2 for x, y in zip(left, right))
+        return mid, [left, mid, right]
+    # Dark grey shadows can have high relative saturation despite a tiny
+    # channel spread. Check absolute chroma before boosting any accent.
+    spread = np.ptp(arr, axis=2)
+    if (np.count_nonzero(spread > 28) <= arr.shape[0] * arr.shape[1] * 0.01
+            and spread.max() <= 48 and arr.max() >= 90):
+        white = (255, 255, 255)
+        return white, [white] * 3
     accent = _dominant_from_pixels(arr)
     left = _dominant_from_pixels(arr[:, :12, :])
     center = _dominant_from_pixels(arr[:, 12:24, :])
@@ -696,6 +727,155 @@ class _ByteReader:
         self.pos += n
 
 
+def rain_title(item_id, meta):
+    if item_id == "live:cyberrain":
+        return True
+    title = " ".join(str(meta.get(k) or "") for k in ("name", "filename", "moewalls_slug", "tags"))
+    title = title.casefold().replace("_", " ")
+    return bool(re.search(r"\b(?:rain|rainy|raining|rainfall|raindrops?|rainstorm|downpour|дожд\w*|ливень|ливня|ливнем|ливнев\w*)\b", title))
+
+
+def rain_streaks(frames):
+    """Look for thin, parallel transient streaks across several parts of a frame."""
+    if len(frames) < 3:
+        return False
+    import io
+    samples = []
+    for raw in frames:
+        with Image.open(io.BytesIO(raw)) as im:
+            im.draft("L", (320, 144))
+            samples.append(np.asarray(im.convert("L").resize((320,144),Image.Resampling.BILINEAR),dtype=np.int16))
+    hits=[]
+    for a,x,b in zip(samples,samples[1:],samples[2:]):
+        # Only bright streaks absent from both adjacent frames.
+        peak = (x - np.maximum(a,b) > 8) & (2*x - np.roll(x,2,1) - np.roll(x,-2,1) > 18)
+        peak[:,:3]=False
+        peak[:,-3:]=False
+        if peak.mean() > 0.10:
+            continue
+        for dx in range(-2,3):
+            line = peak[4:-4] & np.roll(peak[2:-6],dx,1) & np.roll(peak[6:-2],-dx,1)
+            line &= np.roll(peak[:-8],2*dx,1) | np.roll(peak[8:],-2*dx,1)
+            blocks=line.reshape(4,34,8,40).any(axis=(1,3)).sum()
+            hits.append((int(blocks),int(line.sum()),dx))
+    return any(sum(1 for blocks, pixels, slope in hits
+                   if blocks >= 7 and pixels >= 20 and slope == dx) >= 2
+               for dx in range(-2, 3))
+
+
+def validate_palettes(entries):
+    if not isinstance(entries, list) or len(entries) > 64:
+        raise ValueError("Invalid palette list")
+    result = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid palette")
+        key, style, colors = (entry.get(k) for k in ("target", "style", "colors"))
+        if (not isinstance(key, str) or not 1 <= len(key) <= 256 or key in result
+                or style not in ("bands", "gradient") or not isinstance(colors, list)
+                or not 1 <= len(colors) <= 8
+                or not all(isinstance(c, str) and re.fullmatch("#[a-fA-F0-9]{6}", c) for c in colors)):
+            raise ValueError("Invalid palette target, style or colors")
+        result[key] = (style, tuple(colors))
+    return result
+
+
+def palette_targets(ctrl):
+    """Use zone names rather than transient SDK device indexes."""
+    name, size = ctrl["name"], ctrl["leds"]
+    zones = ctrl.get("zones", [])
+    if ("msi mystic light" in name.lower() or ctrl.get("type") == "Мать / ARGB") and sum(z["count"] for z in zones) == size:
+        start = 0
+        for zone in zones:
+            count = zone["count"]
+            if count:
+                yield name + " / " + zone["name"], start, count
+            start += count
+    elif size:
+        yield name, 0, size
+
+
+@lru_cache(maxsize=128)
+def palette_bytes(style, colors, count, brightness, profile):
+    stops = [scale_rgb(hex_to_rgb(color), brightness) for color in colors]
+    out = bytearray()
+    for i in range(count):
+        if style == "bands" or len(stops) == 1:
+            rgb = stops[i * len(stops) // count]
+        else:
+            t = i * (len(stops) - 1) / max(1, count - 1)
+            j = min(int(t), len(stops) - 2)
+            rgb = clamp_rgb(tuple(x + (y - x) * (t - j) for x, y in zip(stops[j], stops[j+1])))
+        if profile:
+            rgb = _calibrate_dram_rgb(rgb, profile)
+        out.extend((*rgb, 0))
+    return bytes(out)
+
+
+def apply_palettes(ctrl, buf, palettes, brightness, profile=None):
+    for key, start, count in palette_targets(ctrl):
+        if key not in palettes:
+            continue
+        style, colors = palettes[key]
+        # Mirrored fans repeat a short physical ring inside the configured header.
+        period = {"MSI MYSTIC LIGHT / JARGB 1": 16, "MSI MYSTIC LIGHT / JARGB 3": 24}.get(key, count)
+        period = min(period, count)
+        pixels = palette_bytes(style, colors, period, brightness, profile)
+        buf[6 + start*4:6 + (start+count)*4] = (pixels * ((count+period-1)//period))[:count*4]
+
+
+def _apply_msi_colors(ctrl, packet):
+    """Calibrate the fan headers without changing the onboard LEDs."""
+    if ctrl["name"].lower() != "msi mystic light":
+        return
+    offset = 6  # OpenRGB update header
+    for zone in ctrl.get("zones", []):
+        end = offset + zone["count"] * 4
+        if zone["name"].lower() in ("jargb 1", "jargb 3"):
+            for pos in range(offset, end, 4):
+                r, g, b = packet[pos:pos+3]
+                peak = max(r, g, b)
+                # Fade out toward saturated colors, preserving brightness scaling.
+                white = max(0, peak - 5 * (peak - min(r, g, b)))
+                if white:
+                    packet[pos+1] = g - round(white * (255 - 191) / 255)
+                    packet[pos+2] = b - round(white * (255 - 128) / 255)
+        offset = end
+
+
+def _side_pixels(ctrl, stops):
+    """Map logical left/right to the physical zones, regardless of SDK order."""
+    left, mid, right = (bytes((*rgb, 0)) for rgb in stops)
+    n = ctrl["leds"]
+    name = ctrl["name"].lower()
+    def split(count):
+        return left * ((count + 1) // 2) + right * (count // 2)
+    if "pro x2 rapid" in name and n == 109:
+        # SDK order is row-major including the virtual number pad.
+        rows = ((16, 7), (21, 8), (21, 7), (16, 7), (17, 7), (13, 4), (5, 0))
+        return b"".join(left * k + right * (size - k) for size, k in rows)
+    zones = ctrl.get("zones", [])
+    if sum(z["count"] for z in zones) != n:
+        return split(n)
+    data = bytearray()
+    for zone in zones:
+        label, count = zone["name"].lower(), zone["count"]
+        if "msi mystic light" in name and label == "jargb 1":
+            # Case fan chain
+            data.extend(right * min(count, 8) + left * max(0, count - 8))
+        elif label == "jargb 3":
+            data.extend(right * min(count, 12) + left * max(0, count - 12))
+        elif label in ("left fan", "fury slot 1", "io shield"):
+            data.extend(left * count)
+        elif label in ("right fan", "fury slot 2", "jargb 2"):
+            data.extend(right * count)
+        elif label in ("center fan", "side") or count == 1:
+            data.extend(mid * count)
+        else:
+            data.extend(split(count))
+    return bytes(data)
+
+
 class OpenRgbClient:
     """Pure-Python OpenRGB SDK binary TCP client (127.0.0.1:6742, protocol v3)."""
 
@@ -719,6 +899,8 @@ class OpenRgbClient:
         self.controllers: list[dict] = []
         self._last_dram_t = 0.0
         self._last_dram_rgb: tuple[int, int, int] | None = None
+        self._dram_modes: dict[int, dict] = {}
+        self._dram_active_kind: dict[int, str] = {}
 
     def close(self) -> None:
         if self._sock is not None:
@@ -731,6 +913,8 @@ class OpenRgbClient:
         self.controllers = []
         self._last_dram_t = 0.0
         self._last_dram_rgb = None
+        self._dram_modes = {}
+        self._dram_active_kind = {}
 
     def _send(self, dev_idx: int, pkt_id: int, payload: bytes = b"") -> None:
         assert self._sock is not None
@@ -1003,7 +1187,7 @@ class OpenRgbClient:
 
                     modes = parsed.pop("modes", [])
                     active_mode = int(parsed.pop("active_mode", -1))
-                    parsed.pop("zones", None)
+                    zones = parsed.pop("zones", [])
                     if parsed["leds"] > 0:
                         try:
                             self._send(idx, self.PKT_SET_CUSTOM)
@@ -1019,7 +1203,25 @@ class OpenRgbClient:
                                 None,
                             )
                         is_dram = self._is_dram_ctrl(parsed)
-                        if direct_mode is not None:
+                        static_mode = next(
+                            (
+                                m for m in modes
+                                if (m.get("name") or "").strip().lower() == "static"
+                                and int(m.get("color_mode", 0)) == 2
+                                and int(m.get("colors_max", 0)) >= 1
+                            ),
+                            None,
+                        )
+                        if is_dram:
+                            self._dram_modes[idx] = {
+                                "proto": used_proto,
+                                "direct": direct_mode,
+                                "static": static_mode,
+                                "rain": next((m for m in modes if m["name"].lower() == "rain"
+                                              and "kingston fury" in parsed["name"].lower()
+                                              and m["color_mode"] == 2 and m["colors_max"] >= 1), None),
+                            }
+                        if direct_mode is not None and not (is_dram and static_mode is not None):
                             need_mode = (
                                 is_dram
                                 or (active_mode != int(direct_mode["idx"]))
@@ -1034,6 +1236,7 @@ class OpenRgbClient:
                                     pkt = self._pack_mode_update(int(direct_mode["idx"]), direct_mode, used_proto)
                                     self._send(idx, self.PKT_UPDATE_MODE, pkt)
                                     if is_dram:
+                                        self._dram_active_kind[idx] = "direct"
                                         time.sleep(0.06)
                                 except Exception:
                                     pass
@@ -1045,6 +1248,7 @@ class OpenRgbClient:
                                 "name": parsed["name"],
                                 "type": parsed["type"],
                                 "leds": parsed["leds"],
+                                "zones": zones,
                             }
                         )
 
@@ -1064,12 +1268,19 @@ class OpenRgbClient:
     def needs_dram_catchup(self, accent: tuple[int, int, int], dram_profile: str = "normal") -> bool:
         if not self.connected or not any(self._is_dram_ctrl(c) for c in self.controllers):
             return False
-        if (time.monotonic() - self._last_dram_t) < 0.75:
+        is_static = any(
+            self._dram_active_kind.get(c["idx"]) == "static"
+            for c in self.controllers
+            if self._is_dram_ctrl(c)
+        )
+        min_iv = 0.25 if is_static else 0.75
+        min_delta = 4 if is_static else 6
+        if (time.monotonic() - self._last_dram_t) < min_iv:
             return False
         cal = _calibrate_dram_rgb(accent, dram_profile)
         if self._last_dram_rgb is None:
             return True
-        return max(abs(cal[i] - self._last_dram_rgb[i]) for i in range(3)) >= 6
+        return max(abs(cal[i] - self._last_dram_rgb[i]) for i in range(3)) >= min_delta
 
     def apply_palette(
         self,
@@ -1078,6 +1289,10 @@ class OpenRgbClient:
         gradient: bool,
         force_dram: bool = False,
         dram_profile: str = "normal",
+        sides: bool = False,
+        rain: bool = False,
+        palettes: dict | None = None,
+        brightness: int = 100,
     ) -> bool:
         if not self.connected or self._sock is None:
             return False
@@ -1085,14 +1300,20 @@ class OpenRgbClient:
             self.close()
             return False
         now = time.monotonic()
-        dram_min_iv = 0.45 if force_dram else 0.75
+        has_dram_static = (not gradient) and any(
+            bool(self._dram_modes.get(c["idx"], {}).get("static"))
+            for c in self.controllers
+            if self._is_dram_ctrl(c)
+        )
+        dram_min_iv = (0.15 if force_dram else 0.25) if has_dram_static else (0.45 if force_dram else 0.75)
+        dram_delta_thr = 4 if has_dram_static else 10
         dram_due = (now - self._last_dram_t) >= dram_min_iv
         dram_sent = False
         cal_dram_acc = _calibrate_dram_rgb(accent, dram_profile)
         cal_dram_stops = [_calibrate_dram_rgb(st, dram_profile) for st in stops]
         dram_delta_ok = (
             self._last_dram_rgb is None
-            or max(abs(cal_dram_acc[i] - self._last_dram_rgb[i]) for i in range(3)) >= 10
+            or max(abs(cal_dram_acc[i] - self._last_dram_rgb[i]) for i in range(3)) >= dram_delta_thr
         )
         try:
             for c in self.controllers:
@@ -1101,16 +1322,55 @@ class OpenRgbClient:
                     continue
                 is_dram = self._is_dram_ctrl(c)
                 if is_dram:
-                    if not dram_due and self._last_dram_rgb is not None:
+                    dm = self._dram_modes.get(c["idx"], {})
+                    manual = bool(palettes and c["name"] in palettes)
+                    raining = self._dram_active_kind.get(c["idx"]) == "rain"
+                    if not manual and rain and dm.get("rain") is not None:
+                        # Let the DIMM animate autonomously. Repeated mode writes restart it.
+                        if raining and not force_dram and (now - self._last_dram_t < 5 or not dram_delta_ok):
+                            continue
+                        effect = dict(dm["rain"])
+                        colors = cal_dram_stops if gradient else [cal_dram_acc]
+                        colors = [color for color in colors if max(color)] or [cal_dram_acc]
+                        size = max(effect["colors_min"], min(len(colors), effect["colors_max"]))
+                        effect["colors"] = [int.from_bytes(bytes(colors[j % len(colors)]), "little")
+                                            for j in range(size)]
+                        effect["brightness"] = effect["brightness_max"]
+                        self._send(c["idx"], self.PKT_UPDATE_MODE,
+                                   self._pack_mode_update(effect["idx"], effect, dm["proto"]))
+                        self._dram_active_kind[c["idx"]] = "rain"
+                        dram_sent = True
                         continue
-                    if not force_dram and not gradient and not dram_delta_ok and (now - self._last_dram_t) < 4.0:
+                    if not force_dram and not raining and not dram_due and self._last_dram_rgb is not None:
                         continue
+                    if not manual and not raining and not force_dram and not gradient and not dram_delta_ok and (now - self._last_dram_t) < 4.0:
+                        continue
+                    if not manual and not gradient and dm.get("static") is not None:
+                        r, g, b = cal_dram_acc
+                        m_copy = dict(dm["static"])
+                        m_copy["colors"] = [(r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16)]
+                        if int(m_copy.get("brightness_max", 0)) > 0:
+                            m_copy["brightness"] = int(m_copy["brightness_max"])
+                        pkt = self._pack_mode_update(int(m_copy["idx"]), m_copy, int(dm.get("proto", self._proto)))
+                        self._send(c["idx"], self.PKT_UPDATE_MODE, pkt)
+                        self._dram_active_kind[c["idx"]] = "static"
+                        dram_sent = True
+                        continue
+                    if self._dram_active_kind.get(c["idx"]) != "direct" and dm.get("direct") is not None:
+                        pkt = self._pack_mode_update(
+                            int(dm["direct"]["idx"]), dm["direct"], int(dm.get("proto", self._proto))
+                        )
+                        self._send(c["idx"], self.PKT_UPDATE_MODE, pkt)
+                        self._dram_active_kind[c["idx"]] = "direct"
+                        time.sleep(0.05)
                 dev_acc = cal_dram_acc if is_dram else accent
                 dev_stops = cal_dram_stops if is_dram else stops
 
                 buf = bytearray(6 + n * 4)
                 struct.pack_into("<IH", buf, 0, 6 + n * 4, n)
-                if not gradient or n == 1 or len(dev_stops) < 3:
+                if sides and len(dev_stops) == 3:
+                    buf[6:] = _side_pixels(c, dev_stops)
+                elif not gradient or n == 1 or len(dev_stops) < 3:
                     r, g, b = dev_acc
                     pixel = bytes((r, g, b, 0))
                     buf[6:] = pixel * n
@@ -1129,6 +1389,9 @@ class OpenRgbClient:
                         buf[off + 1] = max(0, min(255, int(round(a[1] + (b_c[1] - a[1]) * u))))
                         buf[off + 2] = max(0, min(255, int(round(a[2] + (b_c[2] - a[2]) * u))))
                         off += 4
+                if palettes:
+                    apply_palettes(c, buf, palettes, brightness, dram_profile if is_dram else None)
+                _apply_msi_colors(c, buf)
                 self._send(c["idx"], self.PKT_UPDATE_LEDS, bytes(buf))
                 if is_dram:
                     dram_sent = True
@@ -1301,7 +1564,8 @@ class RgbSyncManager:
         self.mode = "wallpaper"  # wallpaper | gradient | static | off
         self.brightness = 100
         self.static_color = "#22d3ee"
-        self.dram_profile = "normal"  # normal | cool | bgr
+        self.dram_profile = "normal"  # normal | cool | fury | rbg | bgr
+        self._palettes = {}
         self.use_openrgb = True
         self.use_razer = True
 
@@ -1313,6 +1577,8 @@ class RgbSyncManager:
         self._last_feed_t = 0.0
         self._dirty = True
         self._bypass_feed_throttle = False
+        self._rain = False
+        self._rgb_item_id = None
         self._snap_pending = False
         self._last_probe_t = 0.0
         self._last_guard_t = 0.0
@@ -1334,7 +1600,7 @@ class RgbSyncManager:
         self._razer = RazerChromaClient()
 
     def wants_frame(self) -> bool:
-        return self.enabled and self.mode in ("wallpaper", "gradient")
+        return self.enabled and self.mode in ("wallpaper", "sides", "gradient")
 
     def snap_next(self) -> None:
         """Force immediate RGB snap on the very next extracted wallpaper frame."""
@@ -1350,9 +1616,9 @@ class RgbSyncManager:
                 self.enabled = bool(cfg["enabled"])
             if "mode" in cfg:
                 m = str(cfg["mode"])
-                if m in ("wallpaper", "gradient", "static", "off"):
+                if m in ("wallpaper", "sides", "gradient", "static", "off"):
                     self.mode = m
-                    if m in ("wallpaper", "gradient"):
+                    if m in ("wallpaper", "sides", "gradient"):
                         self._bypass_feed_throttle = True
                         self._snap_pending = True
                         self._last_feed_t = 0.0
@@ -1367,9 +1633,15 @@ class RgbSyncManager:
                 self._snap_pending = True
             if "dram_profile" in cfg:
                 dp = str(cfg["dram_profile"] or "normal")
-                if dp in ("normal", "cool", "bgr"):
+                if dp in ("normal", "cool", "fury", "rbg", "bgr"):
                     self.dram_profile = dp
                     self._snap_pending = True
+            if "palettes" in cfg:
+                try:
+                    self._palettes = validate_palettes(cfg["palettes"])
+                except ValueError:
+                    self._palettes = {}
+                self._snap_pending = True
             if "use_openrgb" in cfg:
                 self.use_openrgb = bool(cfg["use_openrgb"])
             if "use_razer" in cfg:
@@ -1377,7 +1649,7 @@ class RgbSyncManager:
             self._dirty = True
         self._wake.set()
 
-    def feed_image(self, img: Image.Image) -> None:
+    def feed_image(self, img: Image.Image, item_id: str = "", rain: bool = False) -> None:
         if not self.wants_frame():
             return
         now = time.monotonic()
@@ -1386,8 +1658,13 @@ class RgbSyncManager:
             return
         self._last_feed_t = now
         try:
-            accent, stops = extract_wallpaper_palette(img)
+            accent, stops = extract_wallpaper_palette(img, self.mode == "sides", item_id)
             with self._lock:
+                # Publish the weather and the new frame together, never with the previous palette.
+                if self._rgb_item_id != item_id or self._rain != rain:
+                    self._snap_pending = True
+                self._rgb_item_id = item_id
+                self._rain = rain
                 self._target_accent = accent
                 self._target_stops = stops
                 if not self._has_frame:
@@ -1401,7 +1678,7 @@ class RgbSyncManager:
         except Exception:
             pass
 
-    def feed_jpeg(self, jpg_bytes: bytes) -> None:
+    def feed_jpeg(self, jpg_bytes: bytes, item_id: str = "", rain: bool = False) -> None:
         if not jpg_bytes or not self.wants_frame():
             return
         now = time.monotonic()
@@ -1412,8 +1689,13 @@ class RgbSyncManager:
         try:
             import io
             with Image.open(io.BytesIO(jpg_bytes)) as im:
-                accent, stops = extract_wallpaper_palette(im)
+                accent, stops = extract_wallpaper_palette(im, self.mode == "sides", item_id)
             with self._lock:
+                # Publish the weather and the new frame together, never with the previous palette.
+                if self._rgb_item_id != item_id or self._rain != rain:
+                    self._snap_pending = True
+                self._rgb_item_id = item_id
+                self._rain = rain
                 self._target_accent = accent
                 self._target_stops = stops
                 if not self._has_frame:
@@ -1496,8 +1778,10 @@ class RgbSyncManager:
         with self._lock:
             active = self.enabled and self.mode != "off"
             mode = self.mode
+            rain = self._rain and mode in ("sides", "gradient", "wallpaper")
             bright = self.brightness
             static_rgb = hex_to_rgb(self.static_color)
+            palettes = self._palettes
             dram_profile = self.dram_profile
             use_orgb = self.use_openrgb
             use_rz = self.use_razer
@@ -1557,7 +1841,7 @@ class RgbSyncManager:
             elif not use_rz and self._razer.connected:
                 self._razer.close()
 
-        if mode in ("wallpaper", "gradient") and not has_frame:
+        if mode in ("wallpaper", "sides", "gradient") and not has_frame:
             return
 
         alpha = 1.0 if (mode == "static" or snap_now) else 0.55
@@ -1576,7 +1860,7 @@ class RgbSyncManager:
         if not changed and self._last_sent_accent is not None:
             d_acc = max(abs(out_acc[i] - self._last_sent_accent[i]) for i in range(3))
             d_stop = 0
-            if mode == "gradient" and self._last_sent_stops:
+            if mode in ("gradient", "sides") and self._last_sent_stops:
                 d_stop = max(
                     abs(out_stops[s][i] - self._last_sent_stops[s][i])
                     for s in range(3)
@@ -1584,16 +1868,16 @@ class RgbSyncManager:
                 )
             changed = (max(d_acc, d_stop) >= 3) or ((now - self._last_sent_t) >= 4.0)
 
-        is_grad = mode == "gradient"
+        is_grad = mode in ("gradient", "sides")
         if not changed:
             if use_orgb and self._openrgb.connected and self._openrgb.needs_dram_catchup(out_acc, dram_profile=dram_profile):
-                self._openrgb.apply_palette(out_acc, out_stops, is_grad, force_dram=False, dram_profile=dram_profile)
+                self._openrgb.apply_palette(out_acc, out_stops, is_grad, force_dram=False, dram_profile=dram_profile, sides=mode == "sides", rain=rain, palettes=palettes, brightness=bright)
             return
 
         sent_any = False
         if use_orgb and self._openrgb.connected:
             if self._openrgb.apply_palette(
-                out_acc, out_stops, is_grad, force_dram=(snap_now or mode == "static"), dram_profile=dram_profile
+                out_acc, out_stops, is_grad, force_dram=(snap_now or mode == "static"), dram_profile=dram_profile, sides=mode == "sides", rain=rain, palettes=palettes, brightness=bright
             ):
                 sent_any = True
         if use_rz and self._razer.connected:
@@ -1638,6 +1922,11 @@ class RgbSyncManager:
                 "brightness": self.brightness,
                 "static_color": self.static_color,
                 "dram_profile": self.dram_profile,
+                "palette_targets": [{"id": key, "count": n} for dev in self._openrgb.controllers
+                                    for key, start, n in palette_targets(dev)],
+                "palettes": [{"target": key, "style": style, "colors": list(colors)}
+                             for key, (style, colors) in self._palettes.items()],
+                "dram_rain": "rain" in self._openrgb._dram_active_kind.values(),
                 "use_openrgb": self.use_openrgb,
                 "use_razer": self.use_razer,
                 "live_color": rgb_to_hex(acc),

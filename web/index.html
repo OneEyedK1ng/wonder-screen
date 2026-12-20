@@ -471,7 +471,7 @@
           <!-- PC AMBIENT RGB SYNC -->
           <div id="rgb-panel" class="panel panel-wide">
             <div class="panel-head">
-              <h3>Подсветка ПК — Кулеры, ОЗУ, Мать (RGB Sync)</h3>
+              <h3>Подсветка ПК</h3>
               <div class="rgb-head-right">
                 <span id="rgb-swatch" class="rgb-swatch" title="Текущий цвет синхронизации"></span>
                 <span id="rgb-status-lbl" class="muted">Поиск контроллеров...</span>
@@ -481,6 +481,7 @@
             <div class="panel-actions">
               <div class="seg-group" id="rgb-mode-segs">
                 <button class="seg active" data-val="wallpaper">Под обои</button>
+                <button class="seg" data-val="sides">По сторонам</button>
                 <button class="seg" data-val="gradient">Градиент</button>
                 <button class="seg" data-val="static">Свой цвет</button>
                 <button class="seg" data-val="off">Выкл</button>
@@ -494,8 +495,10 @@
               </select>
               <select id="rgb-dram-profile" title="Коррекция цвета для планок ОЗУ">
                 <option value="normal" selected>ОЗУ: Обычный RGB</option>
-                <option value="cool">ОЗУ: Холодный белый</option>
-                <option value="bgr">ОЗУ: Инверсия R↔B</option>
+                <option value="fury">ОЗУ · Kingston FURY</option>
+                <option value="cool">ОЗУ: Усилить синий</option>
+                <option value="rbg">ОЗУ: Обмен G↔B</option>
+                <option value="bgr">ОЗУ: Обмен R↔B</option>
               </select>
               <label class="check-pill" title="Управлять кулерами, материнкой и ОЗУ через OpenRGB SDK (127.0.0.1:6742)">
                 <input id="rgb-use-openrgb" type="checkbox" checked />
@@ -509,6 +512,29 @@
               <button id="btn-rgb-stop-msi" class="tool-btn reset-btn hidden" title="Остановить службы MSI Mystic Light (LEDKeeper2), которые перебивают цвет кулеров и ОЗУ">Забрать RGB у MSI</button>
               <button id="btn-rgb-restore-msi" class="tool-btn hidden" title="Вернуть службы MSI Mystic Light в автозапуск">Вернуть MSI RGB</button>
               <button id="btn-rgb-probe" class="tool-btn">Обновить устройства</button>
+            </div>
+
+            <div id="palette-editor">
+              <div class="pal-row">
+                <h4>Палитра устройства</h4>
+                <span class="pal-state" id="pal-state" role="status"></span>
+              </div>
+              <div class="pal-row">
+                <label>Устройство или разъём<select id="pal-target"></select></label>
+                <label>Цветов<select id="pal-count"></select></label>
+                <label>Переход<select id="pal-style"><option value="bands">Полосы</option><option value="gradient">Градиент</option></select></label>
+                <button class="tool-btn" id="pal-reverse" title="Развернуть порядок цветов">⇄ Развернуть</button>
+              </div>
+              <div id="pal-preview" aria-label="Предпросмотр палитры"></div>
+              <div id="pal-colors"></div>
+              <div class="pal-row">
+                <button class="tool-btn" id="pal-white">Нейтральный белый</button>
+                <button class="tool-btn" id="pal-off">Погасить</button>
+                <span class="pal-space"></span>
+                <button class="tool-btn" id="pal-reset" title="Убрать свою палитру и вернуть общую подсветку">Общий режим</button>
+                <button class="tool-btn primary" id="pal-save">Применить</button>
+              </div>
+              <div id="pal-hint"></div>
             </div>
 
             <div id="rgb-devices" class="rgb-devices"></div>

@@ -29,7 +29,7 @@ import wallpaper_fetcher
 from aorus_lcd import AorusLcdPanel
 from media_engine import MediaLibrary
 from rgb_sync import (
-    RgbSyncManager,
+    RgbSyncManager, rain_title, rain_streaks, validate_palettes,
     launch_openrgb_server,
     restore_msi_mystic_elevated,
     stop_msi_mystic_elevated,
@@ -59,7 +59,7 @@ WEB_DIR = RESOURCE_DIR / "web"
 ICON_PATH = RESOURCE_DIR / "icon.ico"
 CONFIG_PATH = DATA_DIR / "config.json"
 PID_PATH = DATA_DIR / "wonderscreen.pid"
-APP_VERSION = "4.9-native"
+APP_VERSION = "4.10-native"
 HOST = "127.0.0.1"
 PORT = 8742
 
@@ -113,6 +113,7 @@ DEFAULT_CONFIG = {
         "brightness": 100,
         "static_color": "#22d3ee",
         "dram_profile": "normal",
+        "palettes": [],
         "use_openrgb": True,
         "use_razer": True,
     },
@@ -1004,6 +1005,10 @@ class WonderApp:
         last_wall = time.time()
         next_frame_t = time.perf_counter()
         static_cache: tuple[str, tuple, bytes, bytes] | None = None
+        weather_id = None
+        named_rain = False
+        next_weather_check = 0.0
+        last_streaks = False
 
         while not self._stop.is_set():
             now_wall = time.time()
@@ -1025,6 +1030,22 @@ class WonderApp:
                     active_id = "live:aurora"
                     is_live = True
 
+            if weather_id != active_id:
+                weather_id = active_id
+                named_rain = rain_title(active_id, {} if is_live else self.library.get_item(active_id) or {})
+                frame_rain = named_rain
+                next_weather_check = 0.0
+                last_streaks = False
+            if (not named_rain and len(frames) >= 7 and self.rgb.wants_frame()
+                    and time.monotonic() >= next_weather_check):
+                next_weather_check = time.monotonic() + 4.0
+                try:
+                    sample = [frames[(self._frame_idx + j) % len(frames)] for j in range(7)]
+                    streaks = rain_streaks(sample)
+                    frame_rain = streaks or last_streaks
+                    last_streaks = streaks
+                except (OSError, ValueError):
+                    pass
             is_static = (not is_live) and (len(frames) <= 1)
             motion_on = is_static and bool(cfg.get("live_motion", True))
             if is_static and not motion_on:
@@ -1045,7 +1066,7 @@ class WonderApp:
                     if is_live:
                         pil_img = live_themes.render_live_image(active_id, cfg["width"], cfg["height"], t0, snap)
                         if self.rgb.wants_frame():
-                            self.rgb.feed_image(pil_img)
+                            self.rgb.feed_image(pil_img, active_id, frame_rain)
                         usb_bytes, prev_bytes = self.library.render_pil_with_preview(
                             pil_img, cfg["width"], cfg["height"], cfg["rotation"], cfg["quality"], cfg["overlay"], snap,
                             need_preview=need_prev,
@@ -1054,14 +1075,14 @@ class WonderApp:
                         base_pil = self._get_static_pil(active_id, frames[0], cfg["width"], cfg["height"])
                         moved_pil = _apply_live_motion(base_pil, t0)
                         if self.rgb.wants_frame():
-                            self.rgb.feed_image(moved_pil)
+                            self.rgb.feed_image(moved_pil, active_id, frame_rain)
                         usb_bytes, prev_bytes = self.library.render_pil_with_preview(
                             moved_pil, cfg["width"], cfg["height"], cfg["rotation"], cfg["quality"], cfg["overlay"], snap,
                             need_preview=need_prev,
                         )
                     elif is_static:
                         if self.rgb.wants_frame():
-                            self.rgb.feed_jpeg(frames[0])
+                            self.rgb.feed_jpeg(frames[0], active_id, frame_rain)
                         ov = cfg["overlay"]
                         ov_key = (
                             bool(ov.get("enabled", True)),
@@ -1092,7 +1113,7 @@ class WonderApp:
                         raw = frames[self._frame_idx % len(frames)]
                         self._frame_idx = (self._frame_idx + 1) % len(frames)
                         if self.rgb.wants_frame():
-                            self.rgb.feed_jpeg(raw)
+                            self.rgb.feed_jpeg(raw, active_id, frame_rain)
                         usb_bytes, prev_bytes = self.library.render_frame_with_preview(
                             raw, cfg["width"], cfg["height"], cfg["rotation"], cfg["quality"], cfg["overlay"], snap,
                             need_preview=need_prev,
@@ -1513,6 +1534,13 @@ def make_handler(app: WonderApp):
             if path == "/api/rgb/control":
                 body = self._read_json()
                 patch = {}
+                if "palettes" in body:
+                    try:
+                        validate_palettes(body["palettes"])
+                    except ValueError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, 400)
+                        return
+                    patch["palettes"] = body["palettes"]
                 for k in ("enabled", "mode", "brightness", "static_color", "dram_profile", "use_openrgb", "use_razer"):
                     if k in body:
                         patch[k] = body[k]

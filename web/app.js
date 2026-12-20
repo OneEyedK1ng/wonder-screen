@@ -228,11 +228,15 @@ async function pollStatus() {
     }
 
     const rgb = st.rgb_sync || {};
+    paletteEditor.update(rgb);
     const devs = rgb.devices || [];
     if ($("rgb-swatch")) {
       const pal = rgb.palette || [];
       if (!rgb.enabled || rgb.mode === "off") {
         $("rgb-swatch").style.background = "#18181b";
+        $("rgb-swatch").style.boxShadow = "none";
+      } else if (rgb.mode === "sides" && pal.length >= 3) {
+        $("rgb-swatch").style.background = `linear-gradient(90deg, ${pal[0]} 50%, ${pal[2]} 50%)`;
         $("rgb-swatch").style.boxShadow = "none";
       } else if (rgb.mode === "gradient" && pal.length >= 3) {
         $("rgb-swatch").style.background = `linear-gradient(90deg, ${pal[0]}, ${pal[1]}, ${pal[2]})`;
@@ -246,6 +250,7 @@ async function pollStatus() {
     if ($("rgb-status-lbl")) {
       const parts = [];
       if (rgb.openrgb_connected) parts.push("OpenRGB OK");
+      if (rgb.dram_rain) parts.push("ОЗУ · Дождь");
       if (rgb.razer_connected) parts.push("Chroma OK");
       if (!parts.length) {
         $("rgb-status-lbl").textContent = rgb.openrgb_installed
@@ -1304,6 +1309,114 @@ function wireEvents() {
     saveSettings({ fps: Number(btn.dataset.val) });
   });
 }
+
+const paletteEditor = (() => {
+  const target = $("pal-target"), count = $("pal-count"), style = $("pal-style");
+  const state = $("pal-state"), preview = $("pal-preview"), fields = $("pal-colors");
+  const board = "MSI MYSTIC LIGHT / IO Shield";
+  const defaults = ["#ff304d", "#ffffff", "#2774ff", "#10d39f", "#ffa724", "#b68cff", "#22d3ee", "#ff80bd"];
+  const labels = {
+    [board]: "Материнская плата · IO Shield",
+    "MSI MYSTIC LIGHT / JARGB 1": "Вентиляторы · JARGB 1",
+    "MSI MYSTIC LIGHT / JARGB 2": "Подсветка · JARGB 2",
+    "MSI MYSTIC LIGHT / JARGB 3": "СЖО · JARGB 3",
+  };
+  let rgb = {}, colors = [], signature = "", dirty = false, busy = false;
+  const find = () => (rgb.palettes || []).find(p => p.target === target.value);
+  const info = () => (rgb.palette_targets || []).find(t => t.id === target.value);
+  function paint() {
+    const bands = colors.map((c,i) => c+" "+100*i/colors.length+"% "+100*(i+1)/colors.length+"%");
+    preview.style.background = colors.length === 1 ? colors[0] :
+      "linear-gradient(90deg,"+(style.value === "bands" ? bands : colors).join(",")+")";
+    style.disabled = colors.length === 1;
+    $("pal-reverse").disabled = colors.length === 1;
+    $("pal-save").disabled = busy || !info() || !!fields.querySelector(":invalid");
+    $("pal-reset").disabled = busy || (!find() && !dirty);
+    if (dirty) state.textContent = "Не сохранено";
+  }
+  function render() {
+    fields.replaceChildren();
+    count.value = String(colors.length);
+    colors.forEach((value,i) => {
+      const item = document.createElement("div"), input = document.createElement("input"), hex = document.createElement("input");
+      input.type = "color"; input.value = value;
+      hex.type = "text"; hex.value = value.toUpperCase(); hex.maxLength = 7;
+      hex.pattern = "#?[0-9A-Fa-f]{6}"; hex.required = true; hex.spellcheck = false;
+      input.setAttribute("aria-label","Цвет "+(i+1)); hex.setAttribute("aria-label","HEX "+(i+1));
+      input.oninput = () => { colors[i] = input.value; hex.value = input.value.toUpperCase(); dirty = true; paint(); };
+      hex.oninput = () => {
+        if (hex.validity.valid) colors[i] = input.value = "#"+hex.value.replace("#","").toLowerCase();
+        dirty = true; paint();
+      };
+      item.append(input,hex); fields.append(item);
+    });
+    paint();
+  }
+  function load() {
+    const saved = find(), max = Math.min(8, info()?.count || saved?.colors.length || 1);
+    count.replaceChildren();
+    for(let i=1;i<=max;i++) count.add(new Option(String(i),String(i)));
+    colors = (saved?.colors || defaults.slice(0,2)).slice(0,max);
+    style.value = saved?.style || "bands";
+    dirty = false;
+    state.textContent = saved ? "Своя палитра" : "Общий режим";
+    render();
+  }
+  function update(next) {
+    if (busy) return;
+    rgb = next;
+    const ids = new Set([...(rgb.palette_targets || []).map(t=>t.id), ...(rgb.palettes || []).map(p=>p.target)]);
+    const key = JSON.stringify([rgb.palette_targets, rgb.palettes]);
+    if (key !== signature && !dirty) {
+      signature = key;
+      const prior = target.value;
+      target.replaceChildren();
+      for (const id of ids) {
+        const saved = (rgb.palettes || []).some(p=>p.target===id);
+        target.add(new Option((saved ? "● " : "")+(labels[id] || id),id));
+      }
+      if (ids.has(prior)) target.value = prior;
+      else if (ids.has(board)) target.value = board;
+      load();
+    }
+    $("pal-hint").textContent = !rgb.use_openrgb || !rgb.openrgb_connected ? "Включите OpenRGB и обновите устройства." :
+      !info() ? "Устройство не подключено." :
+      !rgb.enabled || rgb.mode === "off" ? "Подсветка выключена. Выберите общий режим вверху, чтобы увидеть цвета." :
+      "Своя палитра сохраняется при смене обоев. «Общий режим» возвращает синхронизацию." +
+      (/dram|fury/i.test(target.value) ? " Ручные цвета отключают дождь на ОЗУ." :
+       target.value.includes("JARGB") ? " Вентиляторы на одном разветвителе могут повторять рисунок." : "");
+    $("pal-save").disabled = !info() || !!fields.querySelector(":invalid");
+  }
+  async function save(reset) {
+    if (busy || !target.value) return;
+    const palettes = (rgb.palettes || []).filter(p=>p.target!==target.value);
+    if (!reset) palettes.push({target:target.value,style:style.value,colors:[...colors]});
+    busy = true;
+    $("palette-editor").inert = true;
+    try {
+      const reply = await apiJson("/api/rgb/control", {method:"POST", headers:{"Content-Type":"application/json"},body:JSON.stringify({palettes})});
+      busy = false; dirty = false; signature = "";
+      update(reply.rgb_sync);
+      state.textContent = reset ? "Общий режим" : "Сохранено";
+    } catch {
+      state.textContent = "Не удалось сохранить. Повторите попытку.";
+    } finally { busy = false; $("palette-editor").inert = false; }
+  }
+  target.onchange = () => { load(); update(rgb); };
+  count.onchange = () => {
+    const n = Number(count.value);
+    colors = colors.slice(0,n);
+    while(colors.length<n) colors.push(defaults[colors.length]);
+    dirty = true; render();
+  };
+  style.onchange = () => { dirty = true; paint(); };
+  $("pal-reverse").onclick = () => { colors.reverse(); dirty = true; render(); };
+  $("pal-white").onclick = () => { colors = [target.value === board ? "#ffbf80" : "#ffffff"]; dirty = true; render(); };
+  $("pal-off").onclick = () => { colors = ["#000000"]; dirty = true; render(); };
+  $("pal-save").onclick = () => save(false);
+  $("pal-reset").onclick = () => save(true);
+  return {update};
+})();
 
 wireEvents();
 pollStatus().then(loadLibrary);

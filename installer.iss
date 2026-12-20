@@ -1,5 +1,5 @@
 #define MyAppName "WonderScreen"
-#define MyAppVersion "4.9"
+#define MyAppVersion "4.10"
 #define MyAppPublisher "OneEyedK1ng"
 #define MyAppURL "https://github.com/OneEyedK1ng/wonder-screen"
 #define MyAppExeName "WonderScreen.exe"

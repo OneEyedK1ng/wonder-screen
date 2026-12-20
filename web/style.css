@@ -1115,3 +1115,22 @@ input[type="color"] {
   font-size: 11px;
   color: var(--muted);
 }
+
+
+/* Local OpenRGB palette editor */
+#palette-editor { padding:16px; display:grid; gap:13px; border:1px solid var(--border); border-radius:12px; background:var(--bg); min-width:0; }
+#palette-editor h4 { margin:0; font-size:14px; }
+.pal-row, #pal-colors { display:flex; flex-wrap:wrap; align-items:end; gap:10px; }
+.pal-row label { display:grid; gap:5px; font-size:12px; color:var(--sub); min-width:0; }
+.pal-row label:first-child { flex:1 1 240px; }
+#palette-editor select { min-width:0; max-width:100%; width:100%; height:32px; }
+#palette-editor .tool-btn { min-height:32px; }
+.pal-state { margin-left:auto; font-size:12px; color:var(--cyan); }
+.pal-space { flex:1; }
+#pal-preview { height:26px; border:1px solid var(--border-hi); border-radius:7px; }
+#pal-colors > div { display:flex; align-items:center; padding:3px; gap:5px; border:1px solid var(--border-hi); border-radius:8px; background:var(--surface); }
+#pal-colors input[type=text] { width:76px; padding:4px; color:var(--text); background:transparent; border:0; font:13px Consolas,monospace; }
+#pal-colors input:invalid { outline:1px solid var(--red); }
+#pal-hint { font-size:12px; color:var(--sub); line-height:1.5; }
+#rgb-panel, #rgb-panel .panel-head { min-width:0; flex-wrap:wrap; }
+#rgb-mode-segs { flex-wrap:wrap; }
